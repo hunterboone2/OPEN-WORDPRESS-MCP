@@ -3,14 +3,13 @@
  * Plugin Name:       Open MCP
  * Plugin URI:        https://hunterboone.com
  * Description:       Open-source Model Context Protocol (MCP) server for WordPress with 170+ modular tools, OAuth 2.1, a Web Editor approval & undo workflow, Workspace snapshots, and an interactive Playground.
- * Version:           2.5.5
+ * Version:           2.5.6
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * Author:            Hunter Boone
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       open-mcp
- * Domain Path:       /languages
  *
  * @package Open_MCP
  */
@@ -19,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'OPEN_MCP_VERSION', '2.5.5' );
+define( 'OPEN_MCP_VERSION', '2.5.6' );
 define( 'OPEN_MCP_FILE', __FILE__ );
 define( 'OPEN_MCP_PATH', plugin_dir_path( __FILE__ ) );
 define( 'OPEN_MCP_URL', plugin_dir_url( __FILE__ ) );

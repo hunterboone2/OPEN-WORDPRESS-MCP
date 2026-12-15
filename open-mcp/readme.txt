@@ -4,7 +4,7 @@ Tags: mcp, model-context-protocol, ai, oauth, elementor
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.5
+Stable tag: 2.5.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,11 +40,30 @@ Undo and the approval queue cover post and page title, content, excerpt, and sta
 
 == Installation ==
 
-1. Upload `open-mcp.zip` under **Plugins → Add New → Upload Plugin** and activate it.
+1. Install Open MCP from **Plugins → Add New** (search for "Open MCP"), or upload `open-mcp.zip` under **Plugins → Add New → Upload Plugin**, and activate it.
 2. Open **Open MCP** in the admin menu.
 3. Click **Rotate** next to Master Bearer Token and copy the token (it is shown only once), or create a per-client token under **Models & Clients**.
 4. Point your MCP client at the endpoint URL shown on the dashboard with the header `Authorization: Bearer <token>`.
 5. For OAuth clients, paste the endpoint URL into the client. Clients that support Dynamic Client Registration need nothing else. To use the static Client ID and Secret, first add the client's redirect URI under **OAuth allowed redirect URIs**.
+
+== External services ==
+
+Open MCP is a server: AI clients connect to your site, and the plugin does not contact any outside service on its own. It sends no usage data, telemetry, or update checks anywhere.
+
+The one exception is the **Test** button under **Models & Clients**. When an administrator saves a model entry and clicks Test, the plugin sends one small request ("ping", with the model ID and the API key you entered) to the endpoint URL saved in that entry, and shows whether it answered. Nothing is sent until you click Test, and nothing is sent to any service you have not configured. Model entries are only labels and test targets; the plugin does not send your site content to them.
+
+The endpoint presets in that form point to these services:
+
+* Google Gemini API (generativelanguage.googleapis.com): [Terms](https://ai.google.dev/gemini-api/terms), [Privacy Policy](https://policies.google.com/privacy)
+* OpenAI API (api.openai.com): [Terms of Use](https://openai.com/policies/terms-of-use/), [Privacy Policy](https://openai.com/policies/privacy-policy/)
+* Anthropic API (api.anthropic.com): [Commercial Terms](https://www.anthropic.com/legal/commercial-terms), [Privacy Policy](https://www.anthropic.com/legal/privacy)
+* OpenRouter (openrouter.ai): [Terms of Service](https://openrouter.ai/terms), [Privacy Policy](https://openrouter.ai/privacy)
+* LM Studio and Ollama presets point to software running on your own computer (localhost), not to an outside service.
+* Custom: any endpoint you enter; that provider's own terms apply.
+
+== Privacy ==
+
+Open MCP stores, in your own database: an audit log of tool calls (tool name, client, redacted and truncated arguments, and a result summary), a list of connected clients (name, user agent, last IP address, call count, first and last seen), per-client call counters, pending and past Web Editor edits, workspace snapshots, and OAuth client registrations. Audit log entries are deleted automatically after the log retention period (30 days by default), and call counters after 40 days. Deleting the plugin removes all of this data.
 
 == Frequently Asked Questions ==
 
@@ -76,6 +95,14 @@ Yes. Deleting the plugin from the Plugins screen drops the Open MCP tables and o
 4. Playground for running tools and JSON-RPC requests.
 
 == Changelog ==
+
+= 2.5.6 =
+WordPress.org Plugin Directory readiness.
+
+* Readme: new External services section describing the model Test button (the only outbound request) and linking each preset provider's terms and privacy policy, and a Privacy section listing what the plugin stores.
+* The widgets_list_sidebars tool no longer calls wp_get_sidebars_widgets(), which core marks as private; it reads the sidebars_widgets option instead. Output is unchanged.
+* Removed the hidden languages/.gitkeep file and the Domain Path header. Translations come from translate.wordpress.org.
+* Plugin Check (2.2.0) reports no errors.
 
 = 2.5.5 =
 * New: per-client usage limits. Give a client token a maximum number of tool calls per hour, day, or month under Models & Clients. Calls over the limit are refused with a message saying when the limit resets, and are recorded in the audit log as blocked. 0 means no limit.
@@ -149,6 +176,9 @@ Improvements
 * Added revslider_set_slider_mode.
 
 == Upgrade Notice ==
+
+= 2.5.6 =
+Readme and packaging updates for the WordPress.org Plugin Directory. No functional changes.
 
 = 2.5.5 =
 Adds per-client usage limits with a usage bar, and a wp-admin Dashboard widget. No action needed; existing clients stay unlimited.
