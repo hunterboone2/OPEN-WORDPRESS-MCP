@@ -17,7 +17,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 function open_mcp_uninstall_site() {
 	global $wpdb;
 
-	$tables = array( 'open_mcp_logs', 'open_mcp_edits', 'open_mcp_workspaces', 'open_mcp_snapshots' );
+	$tables = array( 'open_mcp_logs', 'open_mcp_edits', 'open_mcp_workspaces', 'open_mcp_snapshots', 'open_mcp_usage' );
 	foreach ( $tables as $table ) {
 		$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	}

@@ -149,6 +149,16 @@ class Open_MCP_Rest {
 
 		register_rest_route(
 			$ns,
+			'/admin/clients/(?P<id>[a-zA-Z0-9_-]+)/reset-usage',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'reset_client_usage' ),
+				'permission_callback' => array( $this, 'check_admin' ),
+			)
+		);
+
+		register_rest_route(
+			$ns,
 			'/admin/clients/(?P<id>[a-zA-Z0-9_-]+)',
 			array(
 				'methods'             => 'DELETE',
@@ -495,6 +505,26 @@ class Open_MCP_Rest {
 			array(
 				'ok'      => true,
 				'client'  => $client,
+				'clients' => $this->core->get_clients_for_ui(),
+			),
+			200
+		);
+	}
+
+	public function reset_client_usage( WP_REST_Request $request ) {
+		$res = $this->core->reset_client_usage( (string) $request['id'] );
+		if ( is_wp_error( $res ) ) {
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $res->get_error_message(),
+				),
+				404
+			);
+		}
+		return new WP_REST_Response(
+			array(
+				'ok'      => true,
 				'clients' => $this->core->get_clients_for_ui(),
 			),
 			200

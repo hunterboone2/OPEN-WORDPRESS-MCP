@@ -242,6 +242,27 @@
 		});
 	}
 
+	function usageBar(c) {
+		const u = c.usage || {};
+		const limit = Number(u.limit) || 0;
+		const periodText = { hour: __('this hour', 'open-mcp'), day: __('today', 'open-mcp'), month: __('this month', 'open-mcp') };
+		if (!limit) {
+			return `<div class="omcp-usage"><div class="omcp-usage-head"><span>${esc(sprintf(__('%1$d calls today • %2$d this month', 'open-mcp'), Number(u.day) || 0, Number(u.month) || 0))}</span><span>${esc(__('No limit', 'open-mcp'))}</span></div></div>`;
+		}
+		const used = Number(u.used) || 0;
+		const pct = Math.max(0, Math.min(100, Number(u.percent) || 0));
+		const level = pct >= 90 ? 'high' : pct >= 75 ? 'mid' : 'low';
+		const foot = used >= limit
+			? sprintf(__('Limit reached. Calls are refused until it resets in %s.', 'open-mcp'), u.resets_in || '')
+			: sprintf(__('%1$d left • resets in %2$s', 'open-mcp'), Math.max(0, limit - used), u.resets_in || '');
+		return `
+				<div class="omcp-usage">
+					<div class="omcp-usage-head"><span>${esc(sprintf(__('%1$d / %2$d calls %3$s', 'open-mcp'), used, limit, periodText[u.period] || ''))}</span><span>${pct}%</span></div>
+					<div class="omcp-usage-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(sprintf(__('Usage for %s', 'open-mcp'), c.name))}"><div class="omcp-usage-fill omcp-usage-${level}" style="width:${pct}%"></div></div>
+					<div class="omcp-usage-foot">${esc(foot)}</div>
+				</div>`;
+	}
+
 	function renderClients() {
 		const list = document.getElementById('omcp-clients-list');
 		const clients = state.clients || [];
@@ -250,6 +271,7 @@
 			return;
 		}
 		const modeLabel = { full: 'Full Access', approval: 'Approval Required', read_only: 'Read-Only' };
+		const periodLabel = { hour: __('per hour', 'open-mcp'), day: __('per day', 'open-mcp'), month: __('per month', 'open-mcp') };
 		list.innerHTML = clients
 			.map(
 				(c) => `
@@ -263,6 +285,16 @@
 					</div>
 					<div style="font-size:11px;color:#6b7280;">Calls: ${c.call_count || 0}${c.last_seen ? ' • Last: ' + esc(c.last_seen) : ''}</div>
 				</div>
+				${usageBar(c)}
+				<div class="omcp-input-row omcp-limit-row">
+					<label class="omcp-limit-label" for="lim-${esc(c.id)}">${esc(__('Usage limit', 'open-mcp'))}</label>
+					<input type="number" id="lim-${esc(c.id)}" class="omcp-input omcp-cli-limit" min="0" max="1000000" step="1" value="${Number(c.limit_calls) || 0}" />
+					<select class="omcp-input omcp-cli-period" aria-label="${esc(__('Limit period', 'open-mcp'))}">
+						${['hour', 'day', 'month'].map((p) => `<option value="${p}"${c.limit_period === p ? ' selected' : ''}>${esc(periodLabel[p])}</option>`).join('')}
+					</select>
+					<button class="button omcp-cli-save-limit" data-id="${esc(c.id)}">${esc(__('Save Limit', 'open-mcp'))}</button>
+					<button class="button omcp-cli-reset-usage" data-id="${esc(c.id)}">${esc(__('Reset Usage', 'open-mcp'))}</button>
+				</div>
 				<div class="omcp-input-row" style="margin-top:8px;">
 					<input type="text" readonly class="omcp-input omcp-mono" value="${esc(freshClientTokens[c.id] || c.token_masked || '')}" />
 					<button class="button omcp-cli-copy-cfg" data-id="${esc(c.id)}">Copy Config</button>
@@ -273,6 +305,46 @@
 			</div>`
 			)
 			.join('');
+
+		list.querySelectorAll('.omcp-cli-save-limit').forEach((btn) => {
+			btn.addEventListener('click', async () => {
+				const c = (state.clients || []).find((x) => x.id === btn.dataset.id);
+				if (!c) return;
+				const row = btn.closest('.omcp-limit-row');
+				const limit = parseInt(row.querySelector('.omcp-cli-limit').value, 10);
+				if (!Number.isInteger(limit) || limit < 0) return toast(__('Enter a whole number, or 0 for no limit.', 'open-mcp'));
+				const res = await api('/admin/clients', 'POST', {
+					id: c.id,
+					name: c.name,
+					type: c.type,
+					permission_mode: c.permission_mode,
+					enabled: c.enabled,
+					limit_calls: limit,
+					limit_period: row.querySelector('.omcp-cli-period').value,
+				});
+				if (res.ok) {
+					state.clients = res.clients;
+					renderClients();
+					toast(limit > 0 ? __('Usage limit saved.', 'open-mcp') : __('Usage limit removed.', 'open-mcp'));
+				} else {
+					toast(res.error || __('The limit could not be saved.', 'open-mcp'));
+				}
+			});
+		});
+
+		list.querySelectorAll('.omcp-cli-reset-usage').forEach((btn) => {
+			btn.addEventListener('click', async () => {
+				if (!confirm(__('Reset the usage counters for this client? It can make calls again right away.', 'open-mcp'))) return;
+				const res = await api(`/admin/clients/${btn.dataset.id}/reset-usage`, 'POST');
+				if (res.ok) {
+					state.clients = res.clients;
+					renderClients();
+					toast(__('Usage reset.', 'open-mcp'));
+				} else {
+					toast(res.error || __('Usage could not be reset.', 'open-mcp'));
+				}
+			});
+		});
 
 		list.querySelectorAll('.omcp-cli-copy-cfg').forEach((btn) => {
 			btn.addEventListener('click', () => {
@@ -621,6 +693,10 @@
 		renderPlaygroundTools();
 		loadEdits();
 
+		// Deep links such as admin.php?page=open-mcp#clients (used by the Dashboard widget).
+		const wanted = document.querySelector('.omcp-tab[data-tab="' + window.location.hash.replace(/[^a-z]/g, '') + '"]');
+		if (wanted) wanted.click();
+
 		document.getElementById('omcp-copy-endpoint').addEventListener('click', () => {
 			navigator.clipboard.writeText(document.getElementById('omcp-endpoint').value);
 			toast(__('Endpoint URL copied.', 'open-mcp'));
@@ -696,6 +772,8 @@
 				name,
 				type: document.getElementById('cli-type').value,
 				permission_mode: document.getElementById('cli-mode').value,
+				limit_calls: parseInt(document.getElementById('cli-limit').value, 10) || 0,
+				limit_period: document.getElementById('cli-period').value,
 				enabled: true,
 			});
 			if (res.ok) {
