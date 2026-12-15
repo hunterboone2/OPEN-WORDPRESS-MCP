@@ -61,7 +61,7 @@ class Open_MCP_Module_Users {
 			),
 			array(
 				'name'        => 'users_create',
-				'description' => 'Create a new WordPress user.',
+				'description' => 'Create a new WordPress user. Creating an account with an administrator-level role needs "Advanced (dangerous) tools" enabled.',
 				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
@@ -81,7 +81,7 @@ class Open_MCP_Module_Users {
 			),
 			array(
 				'name'        => 'users_update',
-				'description' => 'Update an existing user profile or role.',
+				'description' => 'Update an existing user profile or role. Changing an administrator, or granting an administrator-level role, needs "Advanced (dangerous) tools" enabled.',
 				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
@@ -98,7 +98,7 @@ class Open_MCP_Module_Users {
 			),
 			array(
 				'name'        => 'users_delete',
-				'description' => 'Delete a WordPress user and optionally reassign their posts.',
+				'description' => 'Delete a WordPress user and optionally reassign their posts. The account this connection runs as can never be deleted; deleting an administrator needs "Advanced (dangerous) tools" enabled.',
 				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
@@ -218,14 +218,85 @@ class Open_MCP_Module_Users {
 		return $this->format_user( $u );
 	}
 
+	/**
+	 * Capabilities that make an account able to take over the site.
+	 */
+	const PRIVILEGED_CAPS = array( 'manage_options', 'edit_users', 'promote_users', 'create_users', 'delete_users', 'activate_plugins', 'install_plugins', 'edit_plugins', 'edit_themes', 'switch_themes', 'manage_network' );
+
+	/**
+	 * Whether a role can take over the site.
+	 *
+	 * @param string $role Role slug.
+	 * @return bool
+	 */
+	private function is_privileged_role( $role ) {
+		$obj = get_role( $role );
+		if ( ! $obj ) {
+			return false;
+		}
+		foreach ( self::PRIVILEGED_CAPS as $cap ) {
+			if ( ! empty( $obj->capabilities[ $cap ] ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether a user can take over the site.
+	 *
+	 * @param int $user_id User ID.
+	 * @return bool
+	 */
+	private function is_privileged_user( $user_id ) {
+		if ( is_multisite() && is_super_admin( $user_id ) ) {
+			return true;
+		}
+		foreach ( self::PRIVILEGED_CAPS as $cap ) {
+			if ( user_can( $user_id, $cap ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Error returned when a privilege-changing request arrives while advanced tools are off.
+	 *
+	 * A token that can mint or hijack an administrator account keeps its access after the token is revoked,
+	 * so these changes sit behind the same switch as the other advanced tools.
+	 *
+	 * @return WP_Error
+	 */
+	private function privileged_change_error() {
+		return new WP_Error( 'open_mcp_dangerous_disabled', __( 'Creating, changing, or deleting administrator-level accounts is an advanced action. An administrator can enable "Advanced (dangerous) tools" in Open MCP settings.', 'open-mcp' ) );
+	}
+
+	/**
+	 * User meta keys that hold credentials, sessions, 2FA secrets or roles.
+	 *
+	 * @param string $key Meta key.
+	 * @return bool
+	 */
+	private function is_sensitive_meta_key( $key ) {
+		return (bool) preg_match( '/pass|token|session|secret|capabilities|user_level|two[_-]?factor|2fa|totp|otp|backup_codes|recovery|api[_-]?key|(^|_)key$|private|credential|nonce|hash|auth(?!or)|activation|oauth|license/i', (string) $key );
+	}
+
 	public function users_create( $args ) {
+		$role = ! empty( $args['role'] ) ? sanitize_key( $args['role'] ) : 'subscriber';
+		if ( ! get_role( $role ) ) {
+			return new WP_Error( 'invalid_role', __( 'That role does not exist. Use users_list_roles to see the available roles.', 'open-mcp' ) );
+		}
+		if ( $this->is_privileged_role( $role ) && ! $this->core->dangerous_tools_enabled() ) {
+			return $this->privileged_change_error();
+		}
 		$pass = ! empty( $args['password'] ) ? (string) $args['password'] : wp_generate_password( 20, true, false );
 		$id   = wp_insert_user(
 			array(
 				'user_login'   => sanitize_user( (string) $args['username'] ),
 				'user_email'   => sanitize_email( (string) $args['email'] ),
 				'user_pass'    => $pass,
-				'role'         => ! empty( $args['role'] ) ? sanitize_key( $args['role'] ) : 'subscriber',
+				'role'         => $role,
 				'display_name' => ! empty( $args['display_name'] ) ? sanitize_text_field( $args['display_name'] ) : '',
 			)
 		);
@@ -236,7 +307,23 @@ class Open_MCP_Module_Users {
 	}
 
 	public function users_update( $args ) {
-		$data = array( 'ID' => absint( $args['user_id'] ) );
+		$user_id = absint( $args['user_id'] );
+		if ( ! get_userdata( $user_id ) ) {
+			return new WP_Error( 'not_found', 'User not found.' );
+		}
+		if ( isset( $args['role'] ) && ! get_role( sanitize_key( $args['role'] ) ) ) {
+			return new WP_Error( 'invalid_role', __( 'That role does not exist. Use users_list_roles to see the available roles.', 'open-mcp' ) );
+		}
+		// Changing an administrator's e-mail is enough to take the account over with a password reset.
+		$touches_privilege = ( isset( $args['role'] ) && $this->is_privileged_role( sanitize_key( $args['role'] ) ) )
+			|| ( ( isset( $args['role'] ) || isset( $args['email'] ) ) && $this->is_privileged_user( $user_id ) );
+		if ( $touches_privilege && ! $this->core->dangerous_tools_enabled() ) {
+			return $this->privileged_change_error();
+		}
+		if ( isset( $args['role'] ) && get_current_user_id() === $user_id ) {
+			return new WP_Error( 'protected_user', __( 'The account this connection runs as cannot change its own role.', 'open-mcp' ) );
+		}
+		$data = array( 'ID' => $user_id );
 		if ( isset( $args['display_name'] ) ) {
 			$data['display_name'] = sanitize_text_field( $args['display_name'] );
 		}
@@ -261,8 +348,21 @@ class Open_MCP_Module_Users {
 
 	public function users_delete( $args ) {
 		require_once ABSPATH . 'wp-admin/includes/user.php';
+		$user_id  = absint( $args['user_id'] );
 		$reassign = ! empty( $args['reassign'] ) ? absint( $args['reassign'] ) : null;
-		$ok       = wp_delete_user( absint( $args['user_id'] ), $reassign );
+		if ( ! get_userdata( $user_id ) ) {
+			return new WP_Error( 'not_found', 'User not found.' );
+		}
+		if ( get_current_user_id() === $user_id ) {
+			return new WP_Error( 'protected_user', __( 'The account this connection runs as cannot be deleted.', 'open-mcp' ) );
+		}
+		if ( $this->is_privileged_user( $user_id ) && ! $this->core->dangerous_tools_enabled() ) {
+			return $this->privileged_change_error();
+		}
+		if ( null !== $reassign && ( $reassign === $user_id || ! get_userdata( $reassign ) ) ) {
+			return new WP_Error( 'invalid_reassign', __( 'The reassign user does not exist or is the user being deleted.', 'open-mcp' ) );
+		}
+		$ok = wp_delete_user( $user_id, $reassign );
 		return array( 'deleted' => (bool) $ok );
 	}
 
@@ -281,7 +381,11 @@ class Open_MCP_Module_Users {
 
 	public function get_meta( $args ) {
 		$key = sanitize_text_field( (string) $args['key'] );
-		if ( stripos( $key, 'token' ) !== false || stripos( $key, 'password' ) !== false || stripos( $key, 'session' ) !== false ) {
+		// An empty key would make get_user_meta() return every key, including sessions and 2FA secrets.
+		if ( '' === $key ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'A meta key is required.', 'open-mcp' ) );
+		}
+		if ( $this->is_sensitive_meta_key( $key ) ) {
 			return new WP_Error( 'restricted_key', 'Sensitive user meta keys cannot be read via MCP.' );
 		}
 		return array( 'value' => get_user_meta( absint( $args['user_id'] ), $key, true ) );
@@ -289,7 +393,7 @@ class Open_MCP_Module_Users {
 
 	public function set_meta( $args ) {
 		$key = sanitize_text_field( (string) $args['key'] );
-		if ( stripos( $key, 'capabilities' ) !== false || stripos( $key, 'session' ) !== false || stripos( $key, 'password' ) !== false ) {
+		if ( '' === $key || $this->is_sensitive_meta_key( $key ) ) {
 			return new WP_Error( 'restricted_key', 'Restricted user meta key.' );
 		}
 		update_user_meta( absint( $args['user_id'] ), $key, wp_slash( $args['value'] ) );

@@ -340,7 +340,13 @@ class Open_MCP_Module_Taxonomies {
 		$tax    = sanitize_key( (string) $args['taxonomy'] );
 		$source = absint( $args['source_term_id'] );
 		$target = absint( $args['target_term_id'] );
-		$objs   = get_objects_in_term( $source, $tax );
+		if ( $source === $target ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'Source and target are the same term; merging would delete it.', 'open-mcp' ) );
+		}
+		if ( ! term_exists( $source, $tax ) || ! term_exists( $target, $tax ) ) {
+			return new WP_Error( 'not_found', __( 'Both terms must exist in that taxonomy.', 'open-mcp' ) );
+		}
+		$objs = get_objects_in_term( $source, $tax );
 		if ( is_wp_error( $objs ) ) {
 			return $objs;
 		}

@@ -619,6 +619,21 @@ class Open_MCP_Module_Editor {
 		if ( ! $post ) {
 			return new WP_Error( 'not_found', 'Post not found.' );
 		}
+		if ( 'revision' === $post->post_type ) {
+			return new WP_Error( 'invalid_post', __( 'Revisions cannot be edited; propose the edit on the parent post.', 'open-mcp' ) );
+		}
+		if ( isset( $args['post_status'] ) ) {
+			$status = Open_MCP_Module_Content::check_post_status( $args['post_status'] );
+			if ( is_wp_error( $status ) ) {
+				return $status;
+			}
+			$args['post_status'] = $status;
+		}
+		// Keep the queue reviewable: one client can't bury the administrator under thousands of proposals.
+		$pending = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE status = 'pending'", $wpdb->prefix . 'open_mcp_edits' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( $pending >= 500 ) {
+			return new WP_Error( 'queue_full', __( 'The approval queue already holds 500 pending edits. An administrator must review or reject some first.', 'open-mcp' ) );
+		}
 		$before = self::snapshot_post( $post );
 		$after  = array(
 			'title'       => isset( $args['title'] ) ? (string) $args['title'] : $post->post_title,
@@ -628,7 +643,7 @@ class Open_MCP_Module_Editor {
 		);
 
 		$table = $wpdb->prefix . 'open_mcp_edits';
-		$wpdb->insert(
+		$ok    = $wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$table,
 			array(
 				'post_id'     => $post->ID,
@@ -642,6 +657,10 @@ class Open_MCP_Module_Editor {
 				'updated_at'  => current_time( 'mysql' ),
 			)
 		);
+
+		if ( ! $ok ) {
+			return new WP_Error( 'db_error', __( 'The proposed edit could not be saved to the approval queue.', 'open-mcp' ) );
+		}
 
 		return array(
 			'queued'  => true,

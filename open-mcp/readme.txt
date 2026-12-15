@@ -4,11 +4,11 @@ Tags: mcp, model-context-protocol, ai, oauth, elementor
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.2
+Stable tag: 2.5.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Turn WordPress into a Model Context Protocol server: 173 tools, OAuth 2.1, approval queue with undo, Elementor editing, and workspace snapshots.
+Turn WordPress into a Model Context Protocol server: 174 tools, OAuth 2.1, approval queue with undo, Elementor editing, and workspace snapshots.
 
 == Description ==
 
@@ -16,7 +16,7 @@ Open MCP turns your WordPress site into a Model Context Protocol (MCP) server at
 
 **Features**
 
-* 173 tools in 14 modules you can switch on and off: content, Gutenberg blocks, Elementor, Slider Revolution, media, taxonomies, users, comments, menus, themes and plugins, settings, SEO, workspaces, and a playground.
+* 174 tools in 14 modules you can switch on and off: content, Gutenberg blocks, Elementor, Slider Revolution, media, taxonomies, users, comments, menus, themes and plugins, settings, SEO, workspaces, and a playground.
 * Authentication by master token, per-client tokens (Full, Approval Required, or Read-Only), WordPress Application Passwords, or OAuth 2.1 with PKCE and Dynamic Client Registration.
 * Web Editor approval queue: clients in Approval mode can only propose post and block edits; an administrator reviews a before/after diff and approves or rejects.
 * Undo history for post title, content, excerpt, and status changes made through MCP.
@@ -76,6 +76,26 @@ Yes. Deleting the plugin from the Plugins screen drops the Open MCP tables and o
 
 == Changelog ==
 
+= 2.5.3 =
+Security
+* CORS: WordPress core's own headers were overriding the plugin's, so any website origin was reflected with credentials allowed. Open MCP routes now send CORS headers only for allow-listed origins and never allow credentials.
+* Every tool now checks a WordPress capability of the acting account, and tools/list only shows tools the client can actually call.
+* Users: creating, promoting, changing the email or role of, or deleting administrator-level accounts requires "Advanced tools". A client cannot change its own role or delete its own account. Credential, session and role user meta can no longer be read or written, and an empty meta key no longer dumps all meta.
+* Options and transients: secret values inside option arrays are redacted, more credential options are protected, and cron_unschedule is an advanced tool.
+* db_query_select: quoted schema names (`information_schema`.`tables`), user variables, and credential or token tables of other plugins are blocked.
+* OAuth: redirect URIs with user info, backslashes or control characters are refused; the consent nonce is bound to the request; authorization codes are single-use even under concurrent requests; a replayed refresh token revokes the whole token chain; tokens of deleted clients stop working; unused registrations are evicted when the client table is full.
+* The Application Passwords switch now also covers the admin REST routes. The anonymous discovery response no longer reveals the plugin version or tool count.
+* menus_delete_item can only delete menu items (it could delete any post). Attachment file-pointer meta is protected. Custom CSS rejects markup. Base64 uploads are checked against the real file type. playground_run_wp_query can no longer bypass its result limit.
+
+Fixes
+* wp_schedule_post published drafts immediately instead of scheduling them; it now schedules correctly and refuses past dates.
+* Post status and post type are validated on create, update, bulk update and proposed edits.
+* Elementor: corrupt stored data is never overwritten, find and replace only touches widget settings, widgets cannot be parents or top-level, page templates are validated, and the site-wide CSS cache is no longer flushed on every edit.
+* Slider Revolution: JSON objects keep their shape on save, set_slider_mode only changes what you pass, set_slide_bg_image needs slide_id or all_slides, replace_slide_text has a dry_run option, and failed encodes are never written.
+* Workspaces: restoring a snapshot first takes an automatic backup snapshot, restores Elementor state exactly (including removing it), and reports posts it could not restore. Snapshot diff includes Elementor layout and template. New tool workspace_delete_snapshot.
+* Duplicated posts no longer copy stale Elementor CSS, edit locks or old slugs, and keep their terms. menus_update_item keeps the existing link. taxonomies_merge_terms refuses to merge a term into itself.
+* 174 tools. Integration test suite added to the repository (tests/integration).
+
 = 2.5.2 =
 Security
 * OAuth: exact redirect URI matching (static client needs an allowlist), mandatory PKCE S256, required client authentication for confidential clients, consent screen protected against clickjacking and shows where access is sent.
@@ -102,6 +122,9 @@ Improvements
 * Added revslider_set_slider_mode.
 
 == Upgrade Notice ==
+
+= 2.5.3 =
+Security release: fixes cross-origin (CORS) exposure and several privilege and data-leak issues. Administrator-level user changes and cron_unschedule now need Advanced tools; revslider_set_slide_bg_image needs slide_id or all_slides.
 
 = 2.5.2 =
 Important security release. Tokens become hidden after upgrade (they keep working). OAuth sign-ins with the static client need an allowed redirect URI. Advanced tools such as SQL are off until you enable them.

@@ -436,6 +436,126 @@ class Open_MCP_Core {
 	}
 
 	/**
+	 * WordPress capability a tool needs, on top of the administrator check at the door.
+	 *
+	 * On a normal single site an administrator holds all of these. They matter on multisite (where a
+	 * site administrator cannot create users, activate plugins or post unfiltered HTML) and when the
+	 * `open_mcp_token_user_id` filter maps tokens to a dedicated, lower-privileged account.
+	 *
+	 * @param array $tool Tool definition.
+	 * @return string Capability name.
+	 */
+	public function tool_capability( $tool ) {
+		$name = (string) $tool['name'];
+		$map  = array(
+			'users_list'               => 'list_users',
+			'users_get'                => 'list_users',
+			'users_count'              => 'list_users',
+			'users_get_capabilities'   => 'list_users',
+			'users_get_meta'           => 'edit_users',
+			'users_set_meta'           => 'edit_users',
+			'users_create'             => 'create_users',
+			'users_update'             => 'edit_users',
+			'users_delete'             => 'delete_users',
+			'plugins_activate'         => 'activate_plugins',
+			'plugins_deactivate'       => 'activate_plugins',
+			'themes_update_custom_css' => 'edit_css',
+			'media_upload_from_url'    => 'upload_files',
+			'media_upload_base64'      => 'upload_files',
+			'media_delete'             => 'delete_others_posts',
+			'wp_delete_post'           => 'delete_others_posts',
+			'comments_delete'          => 'moderate_comments',
+			'menus_create'             => 'edit_theme_options',
+			'menus_delete'             => 'edit_theme_options',
+			'menus_add_item'           => 'edit_theme_options',
+			'menus_update_item'        => 'edit_theme_options',
+			'menus_delete_item'        => 'edit_theme_options',
+		);
+		if ( isset( $map[ $name ] ) ) {
+			$cap = $map[ $name ];
+		} elseif ( ! empty( $tool['capability'] ) ) {
+			$cap = (string) $tool['capability'];
+		} elseif ( empty( $tool['read_only'] ) && in_array( $tool['module'], array( 'content', 'editor', 'elementor', 'revslider', 'workspace', 'media', 'taxonomies', 'site_seo' ), true ) ) {
+			// Page-builder data and raw block markup can carry scripts, so writes need more than an Author can do.
+			$cap = 'edit_others_posts';
+		} else {
+			$cap = 'manage_options';
+		}
+		/**
+		 * Filter the capability required to run a tool.
+		 *
+		 * @param string $cap  Capability.
+		 * @param string $name Tool name.
+		 * @param array  $tool Tool definition.
+		 */
+		return (string) apply_filters( 'open_mcp_tool_capability', $cap, $name, $tool );
+	}
+
+	/**
+	 * Why the current caller may not run a tool, or an empty string if it may.
+	 *
+	 * Used both to refuse the call and to leave unusable tools out of tools/list.
+	 *
+	 * @param array $tool Tool definition.
+	 * @return array{0:string,1:string} Error code and human-readable reason; both empty when allowed.
+	 */
+	public function tool_block_reason( $tool ) {
+		$settings = $this->get_settings();
+		$name     = (string) $tool['name'];
+
+		if ( ! empty( $tool['dangerous'] ) && empty( $settings['allow_dangerous_tools'] ) ) {
+			/* translators: %s: tool name. */
+			return array( 'open_mcp_dangerous_disabled', sprintf( __( 'Tool "%s" is an advanced tool and is disabled. An administrator can enable "Advanced (dangerous) tools" in Open MCP settings.', 'open-mcp' ), $name ) );
+		}
+
+		if ( empty( $tool['read_only'] ) ) {
+			$reason = $this->read_only_reason();
+			if ( '' !== $reason ) {
+				/* translators: 1: tool name, 2: reason. */
+				return array( 'open_mcp_read_only', sprintf( __( 'Tool "%1$s" is blocked because %2$s.', 'open-mcp' ), $name, $reason ) );
+			}
+			if ( 'mcp' === $this->context && $this->is_approval_mode() && empty( $tool['approval_aware'] ) ) {
+				/* translators: %s: tool name. */
+				return array( 'open_mcp_approval_required', sprintf( __( 'Tool "%s" is blocked because Approval Mode is on for this client. Submit changes with editor_propose_edit (or wp_update_post / editor block tools, which are queued automatically) and an administrator will review them in wp-admin.', 'open-mcp' ), $name ) );
+			}
+		}
+
+		$cap = $this->tool_capability( $tool );
+		if ( ! current_user_can( $cap ) ) {
+			/* translators: 1: tool name, 2: capability name. */
+			return array( 'open_mcp_forbidden', sprintf( __( 'Tool "%1$s" is blocked because the WordPress account this connection runs as lacks the "%2$s" capability.', 'open-mcp' ), $name, $cap ) );
+		}
+
+		return array( '', '' );
+	}
+
+	/**
+	 * Tools the current caller can actually run (used for tools/list).
+	 *
+	 * @return array
+	 */
+	public function get_callable_tools() {
+		$out = array();
+		foreach ( $this->get_tools( false ) as $name => $tool ) {
+			$block = $this->tool_block_reason( $tool );
+			if ( '' === $block[0] ) {
+				$out[ $name ] = $tool;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Whether advanced (dangerous) tools are enabled. Modules use this to gate privilege-changing arguments.
+	 *
+	 * @return bool
+	 */
+	public function dangerous_tools_enabled() {
+		$settings = $this->get_settings();
+		return ! empty( $settings['allow_dangerous_tools'] );
+	}
+
+	/**
 	 * Validate tool arguments against the tool's inputSchema (required keys + top-level types).
 	 *
 	 * @param array $tool Tool definition.
@@ -465,7 +585,7 @@ class Open_MCP_Core {
 				case 'integer':
 					if ( is_string( $val ) && preg_match( '/^-?\d+$/', $val ) ) {
 						$args[ $key ] = (int) $val;
-					} elseif ( is_float( $val ) && floor( $val ) === $val ) {
+					} elseif ( is_float( $val ) && floor( $val ) === $val && abs( $val ) < PHP_INT_MAX ) {
 						$args[ $key ] = (int) $val;
 					} else {
 						$ok = is_int( $val );
@@ -683,10 +803,9 @@ class Open_MCP_Core {
 	 * @return array|WP_Error
 	 */
 	public function execute_tool( $name, $args = array() ) {
-		$start    = microtime( true );
-		$settings = $this->get_settings();
-		$tools    = $this->get_tools( false );
-		$args     = is_array( $args ) ? $args : array();
+		$start = microtime( true );
+		$tools = $this->get_tools( false );
+		$args  = is_array( $args ) ? $args : array();
 
 		if ( ! isset( $tools[ $name ] ) ) {
 			/* translators: %s: tool name. */
@@ -695,28 +814,11 @@ class Open_MCP_Core {
 
 		$tool = $tools[ $name ];
 
-		if ( ! empty( $tool['dangerous'] ) && empty( $settings['allow_dangerous_tools'] ) ) {
-			/* translators: %s: tool name. */
-			$err = new WP_Error( 'open_mcp_dangerous_disabled', sprintf( __( 'Tool "%s" is an advanced tool and is disabled. An administrator can enable "Advanced (dangerous) tools" in Open MCP settings.', 'open-mcp' ), $name ) );
+		$block = $this->tool_block_reason( $tool );
+		if ( '' !== $block[0] ) {
+			$err = new WP_Error( $block[0], $block[1] );
 			$this->log_call( $name, 'tools/call', 'blocked', 0, $args, $err->get_error_message() );
 			return $err;
-		}
-
-		if ( empty( $tool['read_only'] ) ) {
-			$reason = $this->read_only_reason();
-			if ( '' !== $reason ) {
-				/* translators: 1: tool name, 2: reason. */
-				$err = new WP_Error( 'open_mcp_read_only', sprintf( __( 'Tool "%1$s" is blocked because %2$s.', 'open-mcp' ), $name, $reason ) );
-				$this->log_call( $name, 'tools/call', 'blocked', 0, $args, $err->get_error_message() );
-				return $err;
-			}
-
-			if ( 'mcp' === $this->context && $this->is_approval_mode() && empty( $tool['approval_aware'] ) ) {
-				/* translators: %s: tool name. */
-				$err = new WP_Error( 'open_mcp_approval_required', sprintf( __( 'Tool "%s" is blocked because Approval Mode is on for this client. Submit changes with editor_propose_edit (or wp_update_post / editor block tools, which are queued automatically) and an administrator will review them in wp-admin.', 'open-mcp' ), $name ) );
-				$this->log_call( $name, 'tools/call', 'blocked', 0, $args, $err->get_error_message() );
-				return $err;
-			}
 		}
 
 		$valid = $this->validate_args( $tool, $args );
@@ -763,7 +865,7 @@ class Open_MCP_Core {
 		if ( is_array( $value ) ) {
 			$out = array();
 			foreach ( $value as $k => $v ) {
-				if ( is_string( $k ) && preg_match( '/pass|secret|token|api_?key|auth|base64|private|cookie|nonce/i', $k ) ) {
+				if ( is_string( $k ) && preg_match( '/pass|secret|token|api_?key|auth(?!or)|base64|private|cookie|nonce|credential|license/i', $k ) ) {
 					$out[ $k ] = '[redacted]';
 					continue;
 				}
@@ -1555,8 +1657,8 @@ class Open_MCP_Core {
 		if ( is_array( $oauth_tokens ) ) {
 			$seen_oauth_clients = array();
 			foreach ( $oauth_tokens as $rec ) {
-				if ( empty( $rec['client_id'] ) ) {
-					continue;
+				if ( empty( $rec['client_id'] ) || ( isset( $rec['type'] ) && 'rotated' === $rec['type'] ) ) {
+					continue; // Spent refresh-token markers are not live grants.
 				}
 				if ( ! empty( $rec['expires_at'] ) && time() > (int) $rec['expires_at'] ) {
 					continue;

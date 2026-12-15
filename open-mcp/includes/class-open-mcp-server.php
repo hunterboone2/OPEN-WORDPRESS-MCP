@@ -36,7 +36,8 @@ class Open_MCP_Server {
 	public function __construct( Open_MCP_Core $core ) {
 		$this->core = $core;
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
-		add_filter( 'rest_pre_serve_request', array( $this, 'maybe_add_cors_headers' ), 10, 4 );
+		// Priority 20: WordPress core adds its own permissive CORS headers at priority 10; ours must have the last word.
+		add_filter( 'rest_pre_serve_request', array( $this, 'maybe_add_cors_headers' ), 20, 4 );
 	}
 
 	/**
@@ -124,7 +125,12 @@ class Open_MCP_Server {
 	}
 
 	/**
-	 * Add CORS headers to Open MCP routes. Only allow-listed origins are reflected; '*' must be chosen explicitly.
+	 * Set CORS headers on Open MCP's public routes (RPC + OAuth).
+	 *
+	 * WordPress core reflects every Origin with Access-Control-Allow-Credentials on all REST routes. On these
+	 * routes that is replaced: only allow-listed origins are reflected ('*' must be chosen explicitly), credentials
+	 * are never allowed cross-origin (clients authenticate with a Bearer token, not cookies), and the MCP request
+	 * headers are permitted. The wp-admin routes under /admin/ keep core's behavior.
 	 *
 	 * @param bool             $served  Whether request has been served.
 	 * @param WP_HTTP_Response $result  Response object.
@@ -137,8 +143,14 @@ class Open_MCP_Server {
 		if ( strpos( $route, '/' . OPEN_MCP_NAMESPACE . '/' ) !== 0 || strpos( $route, '/' . OPEN_MCP_NAMESPACE . '/admin/' ) === 0 ) {
 			return $served;
 		}
-		$origin = $request->get_header( 'origin' );
+
+		// Drop what core sent for this response; it is rebuilt below for allowed origins only.
+		foreach ( array( 'Access-Control-Allow-Origin', 'Access-Control-Allow-Credentials', 'Access-Control-Allow-Methods', 'Access-Control-Allow-Headers', 'Access-Control-Expose-Headers' ) as $name ) {
+			header_remove( $name );
+		}
 		header( 'Vary: Origin', false );
+
+		$origin = $request->get_header( 'origin' );
 		if ( ! is_string( $origin ) || '' === $origin ) {
 			return $served;
 		}
@@ -153,6 +165,7 @@ class Open_MCP_Server {
 		header( 'Access-Control-Allow-Methods: GET, POST, OPTIONS' );
 		header( 'Access-Control-Allow-Headers: Authorization, Content-Type, X-Open-MCP-Token, X-WP-Nonce, Mcp-Session-Id, MCP-Protocol-Version' );
 		header( 'Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate' );
+		header( 'Access-Control-Max-Age: 600' );
 		return $served;
 	}
 
@@ -192,22 +205,13 @@ class Open_MCP_Server {
 			$res->header( 'Allow', 'POST, OPTIONS' );
 			return $res;
 		}
+		// Anonymous callers only learn that an MCP endpoint lives here, not the version or tool inventory.
 		return new WP_REST_Response(
 			array(
-				'name'           => 'Open MCP',
-				'version'        => OPEN_MCP_VERSION,
-				'protocol'       => 'MCP JSON-RPC 2.0 (Streamable HTTP)',
-				'endpoint'       => rest_url( OPEN_MCP_NAMESPACE . '/rpc' ),
-				'status'         => 'ready',
-				'active_tools'   => count( $this->core->get_tools( false ) ),
-				'active_modules' => count(
-					array_filter(
-						$this->core->get_modules(),
-						function ( $m ) {
-							return ! empty( $m['enabled'] );
-						}
-					)
-				),
+				'name'     => 'Open MCP',
+				'protocol' => 'MCP JSON-RPC 2.0 (Streamable HTTP)',
+				'endpoint' => rest_url( OPEN_MCP_NAMESPACE . '/rpc' ),
+				'status'   => 'ready',
 			),
 			200
 		);
@@ -246,6 +250,9 @@ class Open_MCP_Server {
 				if ( null !== $res ) {
 					$responses[] = $res;
 				}
+			}
+			if ( empty( $responses ) ) {
+				return new WP_REST_Response( null, 202 ); // A batch of notifications has nothing to answer.
 			}
 			return new WP_REST_Response( $responses, 200 );
 		}
@@ -317,7 +324,8 @@ class Open_MCP_Server {
 
 			case 'tools/list':
 				$tools = array();
-				foreach ( $this->core->get_tools( false ) as $tool ) {
+				// Only tools this caller may actually run are listed (read-only, approval and advanced-tool rules applied).
+				foreach ( $this->core->get_callable_tools() as $tool ) {
 					$schema = $tool['inputSchema'];
 					if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) && empty( $schema['properties'] ) ) {
 						$schema['properties'] = new stdClass();

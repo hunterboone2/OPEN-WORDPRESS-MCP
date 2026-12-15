@@ -30,7 +30,7 @@ class Open_MCP_Module_Settings_DB {
 		$tools = array(
 			array(
 				'name'        => 'options_get',
-				'description' => 'Get a WordPress option value by name (sensitive keys are blocked).',
+				'description' => 'Get a WordPress option value by name. Options with secret-looking names are blocked, and secret-looking keys inside a value are redacted.',
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
@@ -163,8 +163,9 @@ class Open_MCP_Module_Settings_DB {
 			),
 			array(
 				'name'        => 'cron_unschedule',
-				'description' => 'Clear all scheduled WP-Cron events for a hook name.',
+				'description' => 'Advanced: clear all scheduled WP-Cron events for a hook name (this can stop backups, updates or security scans).',
 				'read_only'   => false,
+				'dangerous'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
 					'required'   => array( 'hook' ),
@@ -227,7 +228,7 @@ class Open_MCP_Module_Settings_DB {
 	 */
 	private function is_protected_option( $name ) {
 		$lower = strtolower( (string) $name );
-		foreach ( array( 'open_mcp_', 'auth_key', 'auth_salt', 'secure_auth', 'logged_in_key', 'logged_in_salt', 'nonce_key', 'nonce_salt', 'password', 'passwd', 'secret', 'api_key', 'apikey', 'token', 'license', 'private', 'credential' ) as $bad ) {
+		foreach ( array( 'open_mcp_', 'omcp_', 'auth_key', 'auth_salt', 'secure_auth', 'logged_in_key', 'logged_in_salt', 'nonce_key', 'nonce_salt', '_salt', 'password', 'passwd', '_pass', 'secret', 'api_key', 'apikey', 'api-key', 'token', 'license', 'private', 'credential', 'recovery_keys', 'session', 'oauth', 'jwt' ) as $bad ) {
 			if ( strpos( $lower, $bad ) !== false ) {
 				return true;
 			}
@@ -272,19 +273,56 @@ class Open_MCP_Module_Settings_DB {
 		return in_array( strtolower( (string) $name ), $blocked, true );
 	}
 
+	/**
+	 * Replace secret-looking entries inside an option or transient value before it leaves the site.
+	 *
+	 * Many plugins keep SMTP passwords, payment keys and API tokens inside an innocently named settings
+	 * array, so blocking by option name alone is not enough.
+	 *
+	 * @param mixed $value Value.
+	 * @param int   $depth Recursion depth.
+	 * @return mixed
+	 */
+	private function redact_secrets( $value, $depth = 0 ) {
+		if ( is_object( $value ) ) {
+			$value = get_object_vars( $value );
+		}
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+		if ( $depth > 12 ) {
+			return '[redacted: too deeply nested]';
+		}
+		$out = array();
+		foreach ( $value as $k => $v ) {
+			if ( is_string( $k ) && preg_match( '/pass|pwd|secret|token|api[_-]?key|(^|_)key$|private|credential|license|salt|auth(?!or)|signature|webhook/i', $k ) && ! is_bool( $v ) && '' !== $v && null !== $v ) {
+				$out[ $k ] = '[redacted]';
+				continue;
+			}
+			$out[ $k ] = $this->redact_secrets( $v, $depth + 1 );
+		}
+		return $out;
+	}
+
 	public function options_get( $args ) {
 		$opt = sanitize_text_field( (string) $args['option'] );
+		if ( '' === $opt ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'An option name is required.', 'open-mcp' ) );
+		}
 		if ( $this->is_protected_option( $opt ) ) {
 			return new WP_Error( 'protected_option', __( 'Sensitive options cannot be read via MCP.', 'open-mcp' ) );
 		}
 		return array(
 			'option' => $opt,
-			'value'  => get_option( $opt, null ),
+			'value'  => $this->redact_secrets( get_option( $opt, null ) ),
 		);
 	}
 
 	public function options_set( $args ) {
 		$opt = sanitize_text_field( (string) $args['option'] );
+		if ( '' === $opt ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'An option name is required.', 'open-mcp' ) );
+		}
 		if ( $this->is_protected_option( $opt ) || $this->is_write_protected_option( $opt ) ) {
 			return new WP_Error( 'protected_option', __( 'This option is protected from direct MCP modification.', 'open-mcp' ) );
 		}
@@ -326,7 +364,7 @@ class Open_MCP_Module_Settings_DB {
 		}
 		return array(
 			'name'  => $name,
-			'value' => get_transient( $name ),
+			'value' => $this->redact_secrets( get_transient( $name ) ),
 		);
 	}
 
@@ -407,8 +445,29 @@ class Open_MCP_Module_Settings_DB {
 	 */
 	private function denied_tables() {
 		global $wpdb;
-		$deny = array( $wpdb->users, $wpdb->usermeta, $wpdb->options, $wpdb->sitemeta ?? '', $wpdb->prefix . 'open_mcp_logs', $wpdb->prefix . 'open_mcp_edits', $wpdb->prefix . 'open_mcp_snapshots', $wpdb->prefix . 'open_mcp_workspaces' );
+		$deny = array( $wpdb->users, $wpdb->usermeta, $wpdb->options, $wpdb->sitemeta ?? '', $wpdb->signups ?? '', $wpdb->prefix . 'open_mcp_logs', $wpdb->prefix . 'open_mcp_edits', $wpdb->prefix . 'open_mcp_snapshots', $wpdb->prefix . 'open_mcp_workspaces' );
 		return array_values( array_filter( array_map( 'strtolower', $deny ) ) );
+	}
+
+	/**
+	 * Whether a query mentions a table that holds credentials or secrets.
+	 *
+	 * Checks the exact core/plugin tables and, because every multisite blog and many plugins have their own
+	 * copies (wp_2_options, wp_woocommerce_api_keys, ...), any identifier that looks like one.
+	 *
+	 * @param string $sql Lower-cased SQL with backticks removed.
+	 * @return string Offending name, or an empty string.
+	 */
+	private function find_denied_table( $sql ) {
+		foreach ( $this->denied_tables() as $table ) {
+			if ( preg_match( '/\b' . preg_quote( $table, '/' ) . '\b/', $sql ) ) {
+				return $table;
+			}
+		}
+		if ( preg_match( '/\b[a-z0-9_$]*(_users|_usermeta|_options|_sitemeta|_signups|open_mcp_[a-z0-9_]+|api_keys|apikeys|_sessions|_tokens|password|secret|credential|license)[a-z0-9_$]*\b/', $sql, $m ) ) {
+			return $m[0];
+		}
+		return '';
 	}
 
 	/**
@@ -431,15 +490,18 @@ class Open_MCP_Module_Settings_DB {
 		if ( preg_match( '/\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|REPLACE|GRANT|REVOKE|RENAME|HANDLER|LOCK|UNLOCK|CALL|INTO|OUTFILE|DUMPFILE|LOAD_FILE|SLEEP|BENCHMARK|GET_LOCK|RELEASE_LOCK|PASSWORD)\b/i', $sql ) ) {
 			return new WP_Error( 'forbidden_sql', __( 'Write, file, locking, and timing keywords are not permitted.', 'open-mcp' ) );
 		}
-		if ( preg_match( '/\b(information_schema|performance_schema|mysql|sys)\s*\./i', $sql ) ) {
+		// Identifier quoting must not hide a name from the checks below (`information_schema`.`tables`).
+		$lower = strtolower( str_replace( array( '`', '"' ), '', $sql ) );
+		if ( preg_match( '/\b(information_schema|performance_schema|mysql|sys)\s*\./', $lower ) ) {
 			return new WP_Error( 'forbidden_sql', __( 'System schemas cannot be queried.', 'open-mcp' ) );
 		}
-		$lower = strtolower( str_replace( '`', '', $sql ) );
-		foreach ( $this->denied_tables() as $table ) {
-			if ( preg_match( '/\b' . preg_quote( $table, '/' ) . '\b/', $lower ) ) {
-				/* translators: %s: table name. */
-				return new WP_Error( 'forbidden_table', sprintf( __( 'Table %s contains credentials or plugin secrets and cannot be queried. Use the users_* and options_* tools instead.', 'open-mcp' ), $table ) );
-			}
+		if ( false !== strpos( $sql, '@' ) ) {
+			return new WP_Error( 'forbidden_sql', __( 'Server and user variables (@, @@) are not permitted.', 'open-mcp' ) );
+		}
+		$table = $this->find_denied_table( $lower );
+		if ( '' !== $table ) {
+			/* translators: %s: table name. */
+			return new WP_Error( 'forbidden_table', sprintf( __( 'Table %s contains credentials or plugin secrets and cannot be queried. Use the users_* and options_* tools instead.', 'open-mcp' ), $table ) );
 		}
 
 		$max   = 500;

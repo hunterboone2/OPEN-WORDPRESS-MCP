@@ -584,6 +584,7 @@
 				if (!confirm(sprintf(__('Restore posts, Elementor layouts, and custom CSS from snapshot #%s? Current content will be overwritten.', 'open-mcp'), btn.dataset.id))) return;
 				const res = await api(`/admin/snapshots/${btn.dataset.id}/restore`, 'POST');
 				toast(res.ok ? __('Snapshot restored.', 'open-mcp') : res.error || __('Restore failed', 'open-mcp'));
+				if (res.ok) loadWorkspaces();
 			});
 		});
 	}

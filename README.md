@@ -2,7 +2,7 @@
 
 **Open MCP** is a WordPress plugin that turns a WordPress site into a [Model Context Protocol](https://modelcontextprotocol.io) server, so AI clients such as Claude, Gemini, Cursor, and LM Studio can read and manage the site.
 
-- 173 tools in 14 modules (content, Gutenberg blocks, Elementor, Slider Revolution, media, taxonomies, users, comments, menus, themes/plugins, settings, SEO, workspaces, playground)
+- 174 tools in 14 modules (content, Gutenberg blocks, Elementor, Slider Revolution, media, taxonomies, users, comments, menus, themes/plugins, settings, SEO, workspaces, playground)
 - Auth: master token, per-client tokens (Full / Approval / Read-Only), Application Passwords, OAuth 2.1 with PKCE and Dynamic Client Registration
 - Web Editor approval queue with undo, workspace snapshots, audit log
 
@@ -28,3 +28,11 @@ phpcs --standard=phpcs.xml.dist
 ## License
 
 GPL-2.0-or-later
+
+## Tests
+
+`tests/integration/run.py` runs about 280 end-to-end checks (auth, client modes, capabilities, OAuth, CORS, and every module) against a disposable local WordPress site with WP-CLI. It creates and deletes content, so never point it at a live site.
+
+```
+WP_CLI="wp --path=/path/to/site" BASE=http://localhost:8089 ADMIN_USER=admin ADMIN_PASS=... python3 tests/integration/run.py
+```

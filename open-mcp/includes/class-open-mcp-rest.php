@@ -28,10 +28,18 @@ class Open_MCP_Rest {
 	/**
 	 * Admin capability check.
 	 *
-	 * @return bool
+	 * @return bool|WP_Error
 	 */
 	public function check_admin() {
-		return current_user_can( 'manage_options' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return false;
+		}
+		// Honor the "Allow Application Passwords" switch here too, so turning it off really closes that door.
+		$settings = $this->core->get_settings();
+		if ( empty( $settings['allow_app_password'] ) && did_action( 'application_password_did_authenticate' ) ) {
+			return new WP_Error( 'open_mcp_app_password_disabled', __( 'Application Password authentication is disabled in Open MCP settings.', 'open-mcp' ), array( 'status' => 403 ) );
+		}
+		return true;
 	}
 
 	/**

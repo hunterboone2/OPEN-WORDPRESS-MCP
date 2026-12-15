@@ -1,6 +1,6 @@
 <?php
 /**
- * Labs Module: Advanced Workspace & Snapshots (12 tools)
+ * Labs Module: Advanced Workspace & Snapshots (13 tools)
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -8,6 +8,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class Open_MCP_Module_Workspace {
+
+	/**
+	 * Most posts one snapshot may hold (snapshots store full content and Elementor layouts).
+	 */
+	const MAX_SNAPSHOT_POSTS = 100;
+
+	/**
+	 * Most notes kept per workspace.
+	 */
+	const MAX_NOTES = 500;
 
 	/** @var Open_MCP_Core */
 	private $core;
@@ -154,7 +164,7 @@ class Open_MCP_Module_Workspace {
 			),
 			array(
 				'name'        => 'workspace_diff_snapshot',
-				'description' => 'Compare a saved snapshot against the current live posts in WordPress.',
+				'description' => 'Compare a saved snapshot against the current live posts in WordPress (title, content, excerpt, status, Elementor layout and settings, page template, custom CSS).',
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
@@ -165,7 +175,7 @@ class Open_MCP_Module_Workspace {
 			),
 			array(
 				'name'        => 'workspace_restore_snapshot',
-				'description' => 'Restore all posts and custom CSS captured in a snapshot.',
+				'description' => 'Restore all posts (content, status, Elementor layout, page template) and custom CSS captured in a snapshot. A backup snapshot of the current state is taken first and its ID is returned.',
 				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
@@ -173,6 +183,18 @@ class Open_MCP_Module_Workspace {
 					'properties' => array( 'snapshot_id' => array( 'type' => 'integer' ) ),
 				),
 				'callback'    => array( $this, 'restore_snapshot' ),
+			),
+			array(
+				'name'        => 'workspace_delete_snapshot',
+				'description' => 'Permanently delete a saved snapshot by ID.',
+				'read_only'   => false,
+				'destructive' => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'snapshot_id' ),
+					'properties' => array( 'snapshot_id' => array( 'type' => 'integer' ) ),
+				),
+				'callback'    => array( $this, 'delete_snapshot' ),
 			),
 			array(
 				'name'        => 'workspace_export_json',
@@ -240,17 +262,21 @@ class Open_MCP_Module_Workspace {
 		if ( ! $row ) {
 			return new WP_Error( 'not_found', 'Workspace not found.' );
 		}
-		$row['items']     = json_decode( (string) $row['items'], true );
-			$row['items'] = is_array( $row['items'] ) ? $row['items'] : array();
-		$row['notes']     = json_decode( (string) $row['notes'], true );
-			$row['notes'] = is_array( $row['notes'] ) ? $row['notes'] : array();
+		$row['items'] = json_decode( (string) $row['items'], true );
+		$row['items'] = is_array( $row['items'] ) ? array_values( array_map( 'absint', $row['items'] ) ) : array();
+		$row['notes'] = json_decode( (string) $row['notes'], true );
+		$row['notes'] = is_array( $row['notes'] ) ? $row['notes'] : array();
 		return $row;
 	}
 
 	public function workspace_delete( $args ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'open_mcp_workspaces';
-		$wpdb->delete( $table, array( 'id' => absint( $args['workspace_id'] ) ) );
+		$table   = $wpdb->prefix . 'open_mcp_workspaces';
+		$deleted = $wpdb->delete( $table, array( 'id' => absint( $args['workspace_id'] ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( ! $deleted ) {
+			return new WP_Error( 'not_found', 'Workspace not found.' );
+		}
+		// Its snapshots are kept (they can still be restored or deleted individually).
 		return array( 'deleted' => true );
 	}
 
@@ -261,7 +287,14 @@ class Open_MCP_Module_Workspace {
 			return $ws;
 		}
 		$post_id = absint( $args['post_id'] );
+		if ( ! get_post( $post_id ) ) {
+			return new WP_Error( 'not_found', 'Post not found.' );
+		}
 		if ( ! in_array( $post_id, $ws['items'], true ) ) {
+			if ( count( $ws['items'] ) >= self::MAX_SNAPSHOT_POSTS ) {
+				/* translators: %d: maximum number of posts. */
+				return new WP_Error( 'too_many', sprintf( __( 'A workspace can pin at most %d posts.', 'open-mcp' ), self::MAX_SNAPSHOT_POSTS ) );
+			}
 			$ws['items'][] = $post_id;
 		}
 		$table = $wpdb->prefix . 'open_mcp_workspaces';
@@ -309,9 +342,10 @@ class Open_MCP_Module_Workspace {
 			return $ws;
 		}
 		$ws['notes'][] = array(
-			'text'       => sanitize_textarea_field( (string) $args['note'] ),
+			'text'       => substr( sanitize_textarea_field( (string) $args['note'] ), 0, 5000 ),
 			'created_at' => current_time( 'mysql' ),
 		);
+		$ws['notes']   = array_slice( $ws['notes'], -self::MAX_NOTES ); // Keep the newest notes.
 		$table         = $wpdb->prefix . 'open_mcp_workspaces';
 		$wpdb->update(
 			$table,
@@ -327,16 +361,91 @@ class Open_MCP_Module_Workspace {
 		);
 	}
 
-	public function create_snapshot( $args ) {
+	/**
+	 * Capture the restorable state of one post.
+	 *
+	 * @param WP_Post $p Post.
+	 * @return array
+	 */
+	private function capture_post( $p ) {
+		return array(
+			'ID'                      => $p->ID,
+			'post_title'              => $p->post_title,
+			'post_content'            => $p->post_content,
+			'post_excerpt'            => $p->post_excerpt,
+			'post_status'             => $p->post_status,
+			'elementor_data'          => get_post_meta( $p->ID, '_elementor_data', true ),
+			'elementor_edit_mode'     => get_post_meta( $p->ID, '_elementor_edit_mode', true ),
+			'elementor_page_settings' => get_post_meta( $p->ID, '_elementor_page_settings', true ),
+			'wp_page_template'        => get_post_meta( $p->ID, '_wp_page_template', true ),
+		);
+	}
+
+	/**
+	 * Store a snapshot row.
+	 *
+	 * @param int    $ws_id    Workspace ID (0 for none).
+	 * @param string $label    Label.
+	 * @param int[]  $post_ids Posts to capture.
+	 * @return array|WP_Error
+	 */
+	private function store_snapshot( $ws_id, $label, $post_ids ) {
 		global $wpdb;
+		$captured = array();
+		foreach ( $post_ids as $pid ) {
+			$p = get_post( $pid );
+			if ( $p && 'revision' !== $p->post_type ) {
+				$captured[ $p->ID ] = $this->capture_post( $p );
+			}
+		}
+		if ( empty( $captured ) ) {
+			return new WP_Error( 'nothing_to_snapshot', __( 'None of the requested posts exist, so no snapshot was taken.', 'open-mcp' ) );
+		}
+
+		$payload = wp_json_encode(
+			array(
+				'posts'      => $captured,
+				'custom_css' => wp_get_custom_css(),
+			)
+		);
+		if ( false === $payload || '' === $payload ) {
+			return new WP_Error( 'encode_failed', __( 'The snapshot could not be encoded, so nothing was saved.', 'open-mcp' ) );
+		}
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$ok = $wpdb->insert(
+			$wpdb->prefix . 'open_mcp_snapshots',
+			array(
+				'workspace_id' => $ws_id,
+				'label'        => substr( $label, 0, 180 ),
+				'payload'      => $payload,
+				'created_at'   => current_time( 'mysql' ),
+			)
+		);
+		if ( ! $ok ) {
+			return new WP_Error( 'db_error', __( 'The snapshot could not be saved (it may be too large for the database).', 'open-mcp' ) );
+		}
+
+		return array(
+			'snapshot_id'  => (int) $wpdb->insert_id,
+			'workspace_id' => $ws_id,
+			'label'        => $label,
+			'posts_saved'  => count( $captured ),
+		);
+	}
+
+	public function create_snapshot( $args ) {
 		$ws_id    = isset( $args['workspace_id'] ) ? absint( $args['workspace_id'] ) : 0;
 		$label    = ! empty( $args['label'] ) ? sanitize_text_field( (string) $args['label'] ) : 'Snapshot ' . current_time( 'mysql' );
-		$post_ids = isset( $args['post_ids'] ) && is_array( $args['post_ids'] ) ? array_map( 'absint', $args['post_ids'] ) : array();
+		$post_ids = isset( $args['post_ids'] ) && is_array( $args['post_ids'] ) ? array_values( array_unique( array_filter( array_map( 'absint', $args['post_ids'] ) ) ) ) : array();
 
-		if ( empty( $post_ids ) && $ws_id > 0 ) {
+		if ( $ws_id > 0 ) {
 			$ws = $this->workspace_get( array( 'workspace_id' => $ws_id ) );
-			if ( ! is_wp_error( $ws ) ) {
-				$post_ids = $ws['items'];
+			if ( is_wp_error( $ws ) ) {
+				return $ws; // Don't silently snapshot something else when the workspace ID is wrong.
+			}
+			if ( empty( $post_ids ) ) {
+				$post_ids = array_map( 'absint', $ws['items'] );
 			}
 		}
 
@@ -347,158 +456,194 @@ class Open_MCP_Module_Workspace {
 					'post_type'      => array( 'post', 'page' ),
 					'post_status'    => 'any',
 					'posts_per_page' => 10,
+					'orderby'        => 'modified',
+					'order'          => 'DESC',
 					'fields'         => 'ids',
 				)
 			);
 			$post_ids = array_map( 'absint', $recent );
 		}
-
-		$captured = array();
-		foreach ( $post_ids as $pid ) {
-			$p = get_post( $pid );
-			if ( $p ) {
-				$captured[ $pid ] = array(
-					'ID'                      => $p->ID,
-					'post_title'              => $p->post_title,
-					'post_content'            => $p->post_content,
-					'post_excerpt'            => $p->post_excerpt,
-					'post_status'             => $p->post_status,
-					'elementor_data'          => get_post_meta( $p->ID, '_elementor_data', true ),
-					'elementor_edit_mode'     => get_post_meta( $p->ID, '_elementor_edit_mode', true ),
-					'elementor_page_settings' => get_post_meta( $p->ID, '_elementor_page_settings', true ),
-					'wp_page_template'        => get_post_meta( $p->ID, '_wp_page_template', true ),
-				);
-			}
+		if ( count( $post_ids ) > self::MAX_SNAPSHOT_POSTS ) {
+			/* translators: %d: maximum number of posts. */
+			return new WP_Error( 'too_many', sprintf( __( 'A snapshot can hold at most %d posts.', 'open-mcp' ), self::MAX_SNAPSHOT_POSTS ) );
 		}
 
-		$payload = array(
-			'posts'      => $captured,
-			'custom_css' => wp_get_custom_css(),
-		);
-
-		$table = $wpdb->prefix . 'open_mcp_snapshots';
-		$wpdb->insert(
-			$table,
-			array(
-				'workspace_id' => $ws_id,
-				'label'        => $label,
-				'payload'      => wp_json_encode( $payload ),
-				'created_at'   => current_time( 'mysql' ),
-			)
-		);
-
-		return array(
-			'snapshot_id'  => (int) $wpdb->insert_id,
-			'workspace_id' => $ws_id,
-			'label'        => $label,
-			'posts_saved'  => count( $captured ),
-		);
+		return $this->store_snapshot( $ws_id, $label, $post_ids );
 	}
 
 	public function list_snapshots( $args ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_snapshots';
 		if ( ! empty( $args['workspace_id'] ) ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			return $wpdb->get_results( $wpdb->prepare( 'SELECT id, workspace_id, label, created_at FROM %i WHERE workspace_id = %d ORDER BY id DESC LIMIT 50', $table, absint( $args['workspace_id'] ) ), ARRAY_A );
 		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return $wpdb->get_results( $wpdb->prepare( 'SELECT id, workspace_id, label, created_at FROM %i ORDER BY id DESC LIMIT 50', $table ), ARRAY_A );
 	}
 
-	public function diff_snapshot( $args ) {
+	/**
+	 * Load a snapshot row with its decoded payload.
+	 *
+	 * @param int $id Snapshot ID.
+	 * @return array|WP_Error Row with 'posts' and 'custom_css' keys added.
+	 */
+	private function load_snapshot( $id ) {
 		global $wpdb;
-		$table = $wpdb->prefix . 'open_mcp_snapshots';
-		$row   = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $table, absint( $args['snapshot_id'] ) ), ARRAY_A );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $wpdb->prefix . 'open_mcp_snapshots', absint( $id ) ), ARRAY_A );
 		if ( ! $row ) {
 			return new WP_Error( 'not_found', 'Snapshot not found.' );
 		}
 		$payload = json_decode( (string) $row['payload'], true );
+		if ( ! is_array( $payload ) ) {
+			return new WP_Error( 'corrupt_snapshot', __( 'This snapshot is damaged and cannot be read.', 'open-mcp' ) );
+		}
+		$row['posts']      = ( isset( $payload['posts'] ) && is_array( $payload['posts'] ) ) ? $payload['posts'] : array();
+		$row['custom_css'] = array_key_exists( 'custom_css', $payload ) ? (string) $payload['custom_css'] : null;
+		unset( $row['payload'] );
+		return $row;
+	}
+
+	public function diff_snapshot( $args ) {
+		$row = $this->load_snapshot( $args['snapshot_id'] );
+		if ( is_wp_error( $row ) ) {
+			return $row;
+		}
 		$changes = array();
-		if ( ! empty( $payload['posts'] ) ) {
-			foreach ( $payload['posts'] as $pid => $saved ) {
-				$live = get_post( (int) $pid );
-				if ( ! $live ) {
-					$changes[] = array(
-						'post_id' => (int) $pid,
-						'status'  => 'deleted_in_live',
-					);
-					continue;
+		foreach ( $row['posts'] as $pid => $saved ) {
+			$live = get_post( (int) $pid );
+			if ( ! $live ) {
+				$changes[] = array(
+					'post_id' => (int) $pid,
+					'status'  => 'deleted_in_live',
+				);
+				continue;
+			}
+			$now         = $this->capture_post( $live );
+			$labels      = array(
+				'post_title'              => 'title',
+				'post_content'            => 'content',
+				'post_excerpt'            => 'excerpt',
+				'post_status'             => 'status',
+				'elementor_data'          => 'elementor_layout',
+				'elementor_edit_mode'     => 'elementor_mode',
+				'elementor_page_settings' => 'elementor_page_settings',
+				'wp_page_template'        => 'page_template',
+			);
+			$diff_fields = array();
+			foreach ( $labels as $field => $label ) {
+				if ( ! array_key_exists( $field, $saved ) ) {
+					continue; // Older snapshots did not record every field.
 				}
-				$diff_fields = array();
-				if ( $live->post_title !== $saved['post_title'] ) {
-					$diff_fields[] = 'title';
-				}
-				if ( $live->post_content !== $saved['post_content'] ) {
-					$diff_fields[] = 'content';
-				}
-				if ( $live->post_status !== $saved['post_status'] ) {
-					$diff_fields[] = 'status';
-				}
-				if ( ! empty( $diff_fields ) ) {
-					$changes[] = array(
-						'post_id'        => (int) $pid,
-						'title'          => $live->post_title,
-						'changed_fields' => $diff_fields,
-					);
+				// Compare by value: stored JSON and live meta can differ in type (string vs array) without differing in content.
+				if ( wp_json_encode( $saved[ $field ] ) !== wp_json_encode( $now[ $field ] ) ) {
+					$diff_fields[] = $label;
 				}
 			}
+			if ( ! empty( $diff_fields ) ) {
+				$changes[] = array(
+					'post_id'        => (int) $pid,
+					'title'          => $live->post_title,
+					'changed_fields' => $diff_fields,
+				);
+			}
 		}
-		$css_changed = ( isset( $payload['custom_css'] ) && wp_get_custom_css() !== $payload['custom_css'] );
 		return array(
 			'snapshot_id' => (int) $row['id'],
 			'label'       => $row['label'],
-			'css_changed' => $css_changed,
+			'css_changed' => ( null !== $row['custom_css'] && wp_get_custom_css() !== $row['custom_css'] ),
 			'changes'     => $changes,
 		);
 	}
 
 	public function restore_snapshot( $args ) {
-		global $wpdb;
-		$table = $wpdb->prefix . 'open_mcp_snapshots';
-		$row   = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $table, absint( $args['snapshot_id'] ) ), ARRAY_A );
-		if ( ! $row ) {
-			return new WP_Error( 'not_found', 'Snapshot not found.' );
+		$row = $this->load_snapshot( $args['snapshot_id'] );
+		if ( is_wp_error( $row ) ) {
+			return $row;
 		}
-		$payload  = json_decode( (string) $row['payload'], true );
+
+		// Safety net: capture what is about to be overwritten, so a restore can itself be undone.
+		$backup = $this->store_snapshot(
+			(int) $row['workspace_id'],
+			/* translators: 1: snapshot ID, 2: snapshot label. */
+			sprintf( __( 'Auto-backup before restoring #%1$d (%2$s)', 'open-mcp' ), (int) $row['id'], $row['label'] ),
+			array_map( 'absint', array_keys( $row['posts'] ) )
+		);
+
 		$restored = array();
-		if ( ! empty( $payload['posts'] ) ) {
-			foreach ( $payload['posts'] as $pid => $saved ) {
-				$res = wp_update_post(
-					wp_slash(
-						array(
-							'ID'           => (int) $pid,
-							'post_title'   => $saved['post_title'],
-							'post_content' => $saved['post_content'],
-							'post_excerpt' => $saved['post_excerpt'],
-							'post_status'  => $saved['post_status'],
-						)
-					),
-					true
-				);
-				if ( ! is_wp_error( $res ) ) {
-					if ( isset( $saved['elementor_data'] ) && '' !== $saved['elementor_data'] ) {
-						update_post_meta( (int) $pid, '_elementor_data', wp_slash( (string) $saved['elementor_data'] ) );
-						delete_post_meta( (int) $pid, '_elementor_css' );
-					}
-					if ( ! empty( $saved['elementor_edit_mode'] ) ) {
-						update_post_meta( (int) $pid, '_elementor_edit_mode', (string) $saved['elementor_edit_mode'] );
-					}
-					if ( isset( $saved['elementor_page_settings'] ) && is_array( $saved['elementor_page_settings'] ) ) {
-						update_post_meta( (int) $pid, '_elementor_page_settings', wp_slash( $saved['elementor_page_settings'] ) );
-					}
-					if ( ! empty( $saved['wp_page_template'] ) ) {
-						update_post_meta( (int) $pid, '_wp_page_template', (string) $saved['wp_page_template'] );
-					}
-					$restored[] = (int) $pid;
+		$failed   = array();
+		foreach ( $row['posts'] as $pid => $saved ) {
+			$pid = (int) $pid;
+			if ( ! is_array( $saved ) || ! get_post( $pid ) ) {
+				$failed[] = $pid; // Deleted posts are not recreated.
+				continue;
+			}
+			$update = array( 'ID' => $pid );
+			foreach ( array( 'post_title', 'post_content', 'post_excerpt', 'post_status' ) as $field ) {
+				if ( isset( $saved[ $field ] ) && is_string( $saved[ $field ] ) ) {
+					$update[ $field ] = $saved[ $field ];
 				}
 			}
+			$res = wp_update_post( wp_slash( $update ), true );
+			// WordPress reports a page template the active theme does not list only after saving the post,
+			// and the template itself is put back below, so that one error is not a failure.
+			if ( is_wp_error( $res ) && 'invalid_page_template' !== $res->get_error_code() ) {
+				$failed[] = $pid;
+				continue;
+			}
+
+			// Put each piece of builder state back exactly as it was, including "was not there".
+			$meta = array(
+				'elementor_data'          => '_elementor_data',
+				'elementor_edit_mode'     => '_elementor_edit_mode',
+				'elementor_page_settings' => '_elementor_page_settings',
+				'wp_page_template'        => '_wp_page_template',
+			);
+			foreach ( $meta as $field => $meta_key ) {
+				if ( ! array_key_exists( $field, $saved ) ) {
+					continue;
+				}
+				$value = $saved[ $field ];
+				if ( '' === $value || null === $value || array() === $value ) {
+					delete_post_meta( $pid, $meta_key );
+				} else {
+					// wp_slash() handles both the JSON string Elementor stores and array values.
+					update_post_meta( $pid, $meta_key, wp_slash( $value ) );
+				}
+			}
+			delete_post_meta( $pid, '_elementor_css' );
+			if ( class_exists( '\Elementor\Core\Files\CSS\Post' ) ) {
+				try {
+					\Elementor\Core\Files\CSS\Post::create( $pid )->update();
+				} catch ( Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
+					// Elementor will rebuild the CSS on the next page view.
+				}
+			}
+			$restored[] = $pid;
 		}
-		if ( isset( $payload['custom_css'] ) ) {
-			wp_update_custom_css_post( (string) $payload['custom_css'] );
+		if ( null !== $row['custom_css'] ) {
+			wp_update_custom_css_post( $row['custom_css'] );
 		}
 		return array(
-			'restored'       => true,
-			'snapshot_id'    => (int) $row['id'],
-			'restored_posts' => $restored,
+			'restored'           => ! empty( $restored ) || empty( $row['posts'] ),
+			'snapshot_id'        => (int) $row['id'],
+			'restored_posts'     => $restored,
+			'failed_posts'       => $failed,
+			'backup_snapshot_id' => is_wp_error( $backup ) ? 0 : (int) $backup['snapshot_id'],
+		);
+	}
+
+	public function delete_snapshot( $args ) {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$deleted = $wpdb->delete( $wpdb->prefix . 'open_mcp_snapshots', array( 'id' => absint( $args['snapshot_id'] ) ) );
+		if ( ! $deleted ) {
+			return new WP_Error( 'not_found', 'Snapshot not found.' );
+		}
+		return array(
+			'deleted'     => true,
+			'snapshot_id' => absint( $args['snapshot_id'] ),
 		);
 	}
 

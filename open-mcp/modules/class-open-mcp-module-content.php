@@ -419,13 +419,46 @@ class Open_MCP_Module_Content {
 		);
 	}
 
+	/**
+	 * Validate a post status. An unknown status makes a post disappear from every list in wp-admin.
+	 *
+	 * @param string $status Requested status.
+	 * @return string|WP_Error Sanitized status.
+	 */
+	public static function check_post_status( $status ) {
+		$status = sanitize_key( (string) $status );
+		if ( ! in_array( $status, get_post_stati(), true ) || in_array( $status, array( 'auto-draft', 'inherit' ), true ) ) {
+			/* translators: %s: post status. */
+			return new WP_Error( 'invalid_status', sprintf( __( '"%s" is not a valid post status. Use draft, pending, private, publish, future or trash.', 'open-mcp' ), $status ) );
+		}
+		return $status;
+	}
+
+	/**
+	 * Meta keys that point at files on disk; rewriting them can make WordPress serve or delete the wrong file.
+	 *
+	 * @param string $key Meta key.
+	 * @return bool
+	 */
+	private static function is_protected_meta_key( $key ) {
+		return in_array( (string) $key, array( '_wp_attached_file', '_wp_attachment_metadata', '_wp_attachment_backup_sizes' ), true );
+	}
+
 	public function create_post( $args ) {
+		$type = ! empty( $args['post_type'] ) ? sanitize_key( $args['post_type'] ) : 'post';
+		if ( ! post_type_exists( $type ) ) {
+			return new WP_Error( 'invalid_post_type', __( 'That post type is not registered. Use wp_list_post_types to see the available types.', 'open-mcp' ) );
+		}
+		$status = self::check_post_status( ! empty( $args['post_status'] ) ? $args['post_status'] : 'draft' );
+		if ( is_wp_error( $status ) ) {
+			return $status;
+		}
 		$data = array(
 			'post_title'   => sanitize_text_field( (string) $args['title'] ),
 			'post_content' => isset( $args['content'] ) ? (string) $args['content'] : '',
 			'post_excerpt' => isset( $args['excerpt'] ) ? sanitize_textarea_field( (string) $args['excerpt'] ) : '',
-			'post_type'    => ! empty( $args['post_type'] ) ? sanitize_key( $args['post_type'] ) : 'post',
-			'post_status'  => ! empty( $args['post_status'] ) ? sanitize_key( $args['post_status'] ) : 'draft',
+			'post_type'    => $type,
+			'post_status'  => $status,
 		);
 		if ( ! empty( $args['slug'] ) ) {
 			$data['post_name'] = sanitize_title( $args['slug'] );
@@ -441,6 +474,9 @@ class Open_MCP_Module_Content {
 		}
 		if ( ! empty( $args['meta'] ) && is_array( $args['meta'] ) ) {
 			foreach ( $args['meta'] as $k => $v ) {
+				if ( '' === sanitize_key( $k ) || self::is_protected_meta_key( $k ) ) {
+					continue;
+				}
 				update_post_meta( $id, sanitize_key( $k ), wp_slash( $v ) );
 			}
 		}
@@ -455,6 +491,12 @@ class Open_MCP_Module_Content {
 		$post    = get_post( $post_id );
 		if ( ! $post ) {
 			return new WP_Error( 'not_found', 'Post not found.' );
+		}
+		if ( isset( $args['post_status'] ) ) {
+			$status = self::check_post_status( $args['post_status'] );
+			if ( is_wp_error( $status ) ) {
+				return $status;
+			}
 		}
 
 		$settings = $this->core->get_settings();
@@ -557,12 +599,20 @@ class Open_MCP_Module_Content {
 		}
 		$meta = get_post_meta( $orig->ID );
 		foreach ( $meta as $k => $vals ) {
-			if ( '_edit_lock' === $k || '_edit_last' === $k ) {
+			// Skip editor locks, trash bookkeeping, old slugs and Elementor's compiled CSS (it is tied to the source ID).
+			if ( in_array( $k, array( '_edit_lock', '_edit_last', '_wp_old_slug', '_wp_old_date', '_wp_desired_post_slug', '_elementor_css', '_elementor_page_assets', '_elementor_element_cache' ), true ) || 0 === strpos( $k, '_wp_trash_meta_' ) ) {
 				continue;
 			}
 			foreach ( $vals as $v ) {
 				// Meta functions unslash their input; slash it so JSON (e.g. _elementor_data) survives the copy.
 				add_post_meta( $new_id, $k, wp_slash( maybe_unserialize( $v ) ) );
+			}
+		}
+		// Carry categories, tags and custom taxonomy terms over too.
+		foreach ( get_object_taxonomies( $orig->post_type ) as $taxonomy ) {
+			$term_ids = wp_get_object_terms( $orig->ID, $taxonomy, array( 'fields' => 'ids' ) );
+			if ( ! is_wp_error( $term_ids ) && ! empty( $term_ids ) ) {
+				wp_set_object_terms( $new_id, array_map( 'intval', $term_ids ), $taxonomy );
 			}
 		}
 		return array(
@@ -624,7 +674,14 @@ class Open_MCP_Module_Content {
 	}
 
 	public function set_post_meta( $args ) {
-		update_post_meta( absint( $args['post_id'] ), sanitize_text_field( (string) $args['key'] ), wp_slash( $args['value'] ) );
+		$key = sanitize_text_field( (string) $args['key'] );
+		if ( ! get_post( absint( $args['post_id'] ) ) ) {
+			return new WP_Error( 'not_found', 'Post not found.' );
+		}
+		if ( '' === $key || self::is_protected_meta_key( $key ) ) {
+			return new WP_Error( 'protected_meta', __( 'This meta key is empty or protected (it controls which file an attachment points to).', 'open-mcp' ) );
+		}
+		update_post_meta( absint( $args['post_id'] ), $key, wp_slash( $args['value'] ) );
 		return array(
 			'updated' => true,
 			'post_id' => absint( $args['post_id'] ),
@@ -633,7 +690,11 @@ class Open_MCP_Module_Content {
 	}
 
 	public function delete_post_meta( $args ) {
-		$ok = delete_post_meta( absint( $args['post_id'] ), sanitize_text_field( (string) $args['key'] ) );
+		$key = sanitize_text_field( (string) $args['key'] );
+		if ( '' === $key || self::is_protected_meta_key( $key ) ) {
+			return new WP_Error( 'protected_meta', __( 'This meta key is empty or protected (it controls which file an attachment points to).', 'open-mcp' ) );
+		}
+		$ok = delete_post_meta( absint( $args['post_id'] ), $key );
 		return array( 'deleted' => (bool) $ok );
 	}
 
@@ -674,8 +735,14 @@ class Open_MCP_Module_Content {
 	}
 
 	public function bulk_update_status( $args ) {
-		$ids     = isset( $args['post_ids'] ) && is_array( $args['post_ids'] ) ? array_map( 'absint', $args['post_ids'] ) : array();
-		$status  = sanitize_key( (string) $args['post_status'] );
+		$ids    = isset( $args['post_ids'] ) && is_array( $args['post_ids'] ) ? array_values( array_unique( array_filter( array_map( 'absint', $args['post_ids'] ) ) ) ) : array();
+		$status = self::check_post_status( $args['post_status'] );
+		if ( is_wp_error( $status ) ) {
+			return $status;
+		}
+		if ( count( $ids ) > 200 ) {
+			return new WP_Error( 'too_many', __( 'At most 200 posts can be updated per call.', 'open-mcp' ) );
+		}
 		$updated = array();
 		foreach ( $ids as $id ) {
 			$res = wp_update_post(
@@ -712,17 +779,35 @@ class Open_MCP_Module_Content {
 	public function schedule_post( $args ) {
 		$post_id = absint( $args['post_id'] );
 		$date    = sanitize_text_field( (string) $args['publish_date'] );
-		$res     = wp_update_post(
+		$ts      = strtotime( $date );
+		if ( false === $ts ) {
+			return new WP_Error( 'invalid_date', __( 'publish_date must be a date like 2026-01-31 09:00:00 (site time zone).', 'open-mcp' ) );
+		}
+		// A date with an explicit zone (Z, +02:00) is converted to site time; a bare date is already site time.
+		$date = preg_match( '/(Z|[+-]\d{2}:?\d{2})$/i', $date ) ? wp_date( 'Y-m-d H:i:s', $ts ) : gmdate( 'Y-m-d H:i:s', $ts );
+		$gmt  = get_gmt_from_date( $date );
+		if ( strtotime( $gmt . ' +0000' ) <= time() ) {
+			return new WP_Error( 'invalid_date', __( 'publish_date must be in the future (site time zone).', 'open-mcp' ) );
+		}
+		if ( ! get_post( $post_id ) ) {
+			return new WP_Error( 'not_found', __( 'Post not found.', 'open-mcp' ) );
+		}
+		// edit_date is required: without it WordPress discards the date on drafts and publishes them at once.
+		$res = wp_update_post(
 			array(
 				'ID'            => $post_id,
 				'post_status'   => 'future',
 				'post_date'     => $date,
-				'post_date_gmt' => get_gmt_from_date( $date ),
+				'post_date_gmt' => $gmt,
+				'edit_date'     => true,
 			),
 			true
 		);
 		if ( is_wp_error( $res ) ) {
 			return $res;
+		}
+		if ( 'future' !== get_post_status( $post_id ) ) {
+			return new WP_Error( 'schedule_failed', __( 'WordPress did not schedule the post. Check its current status.', 'open-mcp' ) );
 		}
 		return array(
 			'scheduled'    => true,

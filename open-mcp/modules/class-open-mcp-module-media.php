@@ -249,8 +249,26 @@ class Open_MCP_Module_Media {
 		);
 	}
 
+	/**
+	 * Make sure an ID really is a media item, so media tools can't edit pages or posts by mistake.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return true|WP_Error
+	 */
+	private function check_attachment( $id ) {
+		$post = get_post( $id );
+		if ( ! $post || 'attachment' !== $post->post_type ) {
+			return new WP_Error( 'not_found', 'Attachment not found.' );
+		}
+		return true;
+	}
+
 	public function media_update( $args ) {
-		$id     = absint( $args['attachment_id'] );
+		$id    = absint( $args['attachment_id'] );
+		$check = $this->check_attachment( $id );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
 		$update = array( 'ID' => $id );
 		if ( isset( $args['title'] ) ) {
 			$update['post_title'] = sanitize_text_field( $args['title'] );
@@ -312,20 +330,35 @@ class Open_MCP_Module_Media {
 			return new WP_Error( 'invalid_base64', 'Invalid base64 data.' );
 		}
 		$filename = sanitize_file_name( (string) $args['filename'] );
-		$upload   = wp_upload_bits( $filename, null, $decoded );
+		if ( '' === $filename || '' === $decoded ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'A filename and non-empty file data are required.', 'open-mcp' ) );
+		}
+		$upload = wp_upload_bits( $filename, null, $decoded );
 		if ( ! empty( $upload['error'] ) ) {
 			return new WP_Error( 'upload_error', $upload['error'] );
 		}
-		$filetype = wp_check_filetype( $upload['file'] );
+		// Check that the bytes match the extension (a script renamed to .jpg is rejected), as wp-admin uploads do.
+		$real = wp_check_filetype_and_ext( $upload['file'], $filename );
+		if ( empty( $real['type'] ) || empty( $real['ext'] ) ) {
+			wp_delete_file( $upload['file'] );
+			return new WP_Error( 'upload_error', __( 'The file contents do not match an allowed file type for this site.', 'open-mcp' ) );
+		}
+		$filetype = array( 'type' => $real['type'] );
 		$attach   = wp_insert_attachment(
 			array(
 				'post_mime_type' => $filetype['type'],
 				'post_title'     => ! empty( $args['title'] ) ? sanitize_text_field( $args['title'] ) : preg_replace( '/\.[^.]+$/', '', $filename ),
 				'post_status'    => 'inherit',
 			),
-			$upload['file']
+			$upload['file'],
+			0,
+			true
 		);
-		$meta     = wp_generate_attachment_metadata( $attach, $upload['file'] );
+		if ( is_wp_error( $attach ) || ! $attach ) {
+			wp_delete_file( $upload['file'] );
+			return is_wp_error( $attach ) ? $attach : new WP_Error( 'upload_error', __( 'The media library entry could not be created.', 'open-mcp' ) );
+		}
+		$meta = wp_generate_attachment_metadata( $attach, $upload['file'] );
 		wp_update_attachment_metadata( $attach, $meta );
 		if ( ! empty( $args['alt_text'] ) ) {
 			update_post_meta( $attach, '_wp_attachment_image_alt', wp_slash( sanitize_text_field( $args['alt_text'] ) ) );
@@ -337,6 +370,10 @@ class Open_MCP_Module_Media {
 	}
 
 	public function set_featured_image( $args ) {
+		$check = $this->check_attachment( absint( $args['attachment_id'] ) );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
 		$ok = set_post_thumbnail( absint( $args['post_id'] ), absint( $args['attachment_id'] ) );
 		return array( 'updated' => (bool) $ok );
 	}
@@ -372,6 +409,10 @@ class Open_MCP_Module_Media {
 	}
 
 	public function update_alt_text( $args ) {
+		$check = $this->check_attachment( absint( $args['attachment_id'] ) );
+		if ( is_wp_error( $check ) ) {
+			return $check;
+		}
 		update_post_meta( absint( $args['attachment_id'] ), '_wp_attachment_image_alt', wp_slash( sanitize_text_field( (string) $args['alt_text'] ) ) );
 		return array(
 			'updated'       => true,

@@ -233,7 +233,7 @@ class Open_MCP_Module_Elementor {
 			),
 			array(
 				'name'        => 'elementor_find_and_replace_text',
-				'description' => 'Find and replace text strings across all widget settings on an Elementor page.',
+				'description' => 'Find and replace text across the settings of every element on an Elementor page (element IDs and types are never touched). Use a specific search string: short words can also match setting values such as alignment or URLs.',
 				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
@@ -370,6 +370,64 @@ class Open_MCP_Module_Elementor {
 	}
 
 	/**
+	 * Load the post and its element tree for a write.
+	 *
+	 * Refuses missing posts and revisions, and refuses to continue when the stored layout exists but cannot
+	 * be decoded: carrying on would save an (almost) empty tree over a page that might still be recoverable.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return array|WP_Error Elements array.
+	 */
+	private function load_elements_for_write( $post_id ) {
+		$post = $this->get_target_post( $post_id );
+		if ( is_wp_error( $post ) ) {
+			return $post;
+		}
+		$raw = get_post_meta( $post_id, '_elementor_data', true );
+		if ( is_string( $raw ) && '' !== trim( $raw ) && ! is_array( json_decode( $raw, true ) ) ) {
+			return new WP_Error( 'corrupt_elementor_data', __( 'The stored Elementor layout for this post could not be decoded, so nothing was changed. Restore a revision or snapshot, or replace the whole layout with elementor_set_data.', 'open-mcp' ) );
+		}
+		return $this->read_elements( $post_id );
+	}
+
+	/**
+	 * Get a post that Elementor data may be written to.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return WP_Post|WP_Error
+	 */
+	private function get_target_post( $post_id ) {
+		$post = $post_id > 0 ? get_post( $post_id ) : null;
+		if ( ! $post ) {
+			return new WP_Error( 'not_found', 'Post not found.' );
+		}
+		if ( in_array( $post->post_type, array( 'revision', 'attachment', 'nav_menu_item' ), true ) ) {
+			return new WP_Error( 'invalid_post', __( 'Elementor layouts cannot be written to revisions, attachments or menu items.', 'open-mcp' ) );
+		}
+		return $post;
+	}
+
+	/**
+	 * Validate a WordPress page template name.
+	 *
+	 * @param string  $template Template file or slug.
+	 * @param WP_Post $post     Post it will be applied to.
+	 * @return string|WP_Error
+	 */
+	private function check_template( $template, $post ) {
+		$template = sanitize_text_field( (string) $template );
+		if ( '' === $template || 'default' === $template ) {
+			return 'default';
+		}
+		$known = array_merge( array( 'elementor_canvas', 'elementor_header_footer', 'elementor_theme' ), array_keys( wp_get_theme()->get_page_templates( $post, $post->post_type ) ) );
+		if ( 0 !== validate_file( $template ) || ! in_array( $template, $known, true ) ) {
+			/* translators: %s: comma-separated template names. */
+			return new WP_Error( 'invalid_template', sprintf( __( 'Unknown page template. Available: %s', 'open-mcp' ), implode( ', ', array_merge( array( 'default' ), $known ) ) ) );
+		}
+		return $template;
+	}
+
+	/**
 	 * Save Elementor JSON data safely using wp_slash() and clear Elementor CSS cache.
 	 *
 	 * @param int    $post_id  Post ID.
@@ -378,9 +436,15 @@ class Open_MCP_Module_Elementor {
 	 * @return true|WP_Error
 	 */
 	private function save_elements( $post_id, $elements, $template = '' ) {
-		$post = get_post( $post_id );
-		if ( ! $post ) {
-			return new WP_Error( 'not_found', 'Post not found.' );
+		$post = $this->get_target_post( $post_id );
+		if ( is_wp_error( $post ) ) {
+			return $post;
+		}
+		if ( '' !== $template ) {
+			$template = $this->check_template( $template, $post );
+			if ( is_wp_error( $template ) ) {
+				return $template;
+			}
 		}
 
 		$normalized = $this->normalize_elements( $elements, false );
@@ -398,11 +462,11 @@ class Open_MCP_Module_Elementor {
 			update_post_meta( $post_id, '_elementor_template_type', $tpl_type );
 		}
 
-		$ver = defined( 'ELEMENTOR_VERSION' ) ? ELEMENTOR_VERSION : '3.25.0';
-		update_post_meta( $post_id, '_elementor_version', $ver );
-
-		if ( '' !== $template ) {
-			update_post_meta( $post_id, '_wp_page_template', sanitize_text_field( $template ) );
+		// Record the real Elementor version; only invent one if the page has none (Elementor is inactive).
+		if ( defined( 'ELEMENTOR_VERSION' ) ) {
+			update_post_meta( $post_id, '_elementor_version', ELEMENTOR_VERSION );
+		} elseif ( ! get_post_meta( $post_id, '_elementor_version', true ) ) {
+			update_post_meta( $post_id, '_elementor_version', '3.25.0' );
 		}
 
 		// Touch post_modified so caches and revisions stay fresh.
@@ -413,6 +477,11 @@ class Open_MCP_Module_Elementor {
 				'post_modified_gmt' => current_time( 'mysql', 1 ),
 			)
 		);
+
+		// Set after wp_update_post(), which resets templates the active theme does not list.
+		if ( '' !== $template ) {
+			update_post_meta( $post_id, '_wp_page_template', $template );
+		}
 
 		$this->flush_elementor_css( $post_id );
 		return true;
@@ -437,7 +506,8 @@ class Open_MCP_Module_Elementor {
 				}
 			}
 		}
-		if ( class_exists( '\Elementor\Plugin' ) && isset( \Elementor\Plugin::$instance->files_manager ) ) {
+		// Regenerating every page's CSS is expensive; only do it for an explicit site-wide clear.
+		if ( $post_id <= 0 && class_exists( '\Elementor\Plugin' ) && isset( \Elementor\Plugin::$instance->files_manager ) ) {
 			try {
 				\Elementor\Plugin::$instance->files_manager->clear_cache();
 			} catch ( Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
@@ -518,6 +588,9 @@ class Open_MCP_Module_Elementor {
 	private function insert_into_parent_recursive( &$elements, $parent_id, $new_el, $position = null ) {
 		foreach ( $elements as &$el ) {
 			if ( isset( $el['id'] ) && $el['id'] === $parent_id ) {
+				if ( isset( $el['elType'] ) && 'widget' === $el['elType'] ) {
+					return false; // Widgets cannot contain other elements.
+				}
 				if ( ! isset( $el['elements'] ) || ! is_array( $el['elements'] ) ) {
 					$el['elements'] = array();
 				}
@@ -538,9 +611,11 @@ class Open_MCP_Module_Elementor {
 	}
 
 	private function remove_element_recursive( &$elements, $target_id ) {
+		$elements = array_values( $elements ); // array_splice() works on positions, so make keys match them.
 		foreach ( $elements as $idx => &$el ) {
 			if ( isset( $el['id'] ) && $el['id'] === $target_id ) {
 				$removed = $el;
+				unset( $el );
 				array_splice( $elements, $idx, 1 );
 				return $removed;
 			}
@@ -555,10 +630,12 @@ class Open_MCP_Module_Elementor {
 	}
 
 	private function duplicate_element_recursive( &$elements, $target_id ) {
+		$elements = array_values( $elements );
 		foreach ( $elements as $idx => &$el ) {
 			if ( isset( $el['id'] ) && $el['id'] === $target_id ) {
 				$cloned_list = $this->normalize_elements( array( $el ), true );
 				$clone       = $cloned_list[0];
+				unset( $el );
 				array_splice( $elements, $idx + 1, 0, array( $clone ) );
 				return $clone['id'];
 			}
@@ -570,6 +647,31 @@ class Open_MCP_Module_Elementor {
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * Find and replace inside element settings only, walking the tree. Structural fields (id, elType,
+	 * widgetType, isInner) are left alone so a search for "container" or "heading" can't break the layout.
+	 *
+	 * @param array  $elements Elements.
+	 * @param string $search   Search string.
+	 * @param string $replace  Replacement.
+	 * @param int    $count    Replacement counter.
+	 * @return array
+	 */
+	private function replace_in_settings( $elements, $search, $replace, &$count ) {
+		foreach ( $elements as $i => $el ) {
+			if ( ! is_array( $el ) ) {
+				continue;
+			}
+			if ( isset( $el['settings'] ) && is_array( $el['settings'] ) ) {
+				$elements[ $i ]['settings'] = $this->replace_strings_recursive( $el['settings'], $search, $replace, $count );
+			}
+			if ( ! empty( $el['elements'] ) && is_array( $el['elements'] ) ) {
+				$elements[ $i ]['elements'] = $this->replace_in_settings( $el['elements'], $search, $replace, $count );
+			}
+		}
+		return $elements;
 	}
 
 	private function replace_strings_recursive( $value, $search, $replace, &$count ) {
@@ -671,6 +773,14 @@ class Open_MCP_Module_Elementor {
 		$elements = isset( $args['elements'] ) && is_array( $args['elements'] ) ? $args['elements'] : array();
 		$template = isset( $args['template'] ) ? (string) $args['template'] : '';
 
+		// Elementor only renders containers or sections at the top level of a page; anything else breaks the editor.
+		foreach ( $elements as $top ) {
+			$type = ( is_array( $top ) && ! empty( $top['elType'] ) ) ? sanitize_key( (string) $top['elType'] ) : 'container';
+			if ( ! is_array( $top ) || ! in_array( $type, array( 'container', 'section' ), true ) ) {
+				return new WP_Error( 'invalid_structure', __( 'Top-level Elementor elements must be container or section objects. Put widgets inside a container.', 'open-mcp' ) );
+			}
+		}
+
 		$res = $this->save_elements( $post_id, $elements, $template );
 		if ( is_wp_error( $res ) ) {
 			return $res;
@@ -685,6 +795,9 @@ class Open_MCP_Module_Elementor {
 	}
 
 	public function get_element( $args ) {
+		if ( ! get_post( absint( $args['post_id'] ) ) ) {
+			return new WP_Error( 'not_found', 'Post not found.' );
+		}
 		$elements = $this->read_elements( absint( $args['post_id'] ) );
 		$found    = $this->find_element_recursive( $elements, (string) $args['element_id'] );
 		if ( null === $found ) {
@@ -695,7 +808,10 @@ class Open_MCP_Module_Elementor {
 
 	public function update_element( $args ) {
 		$post_id  = absint( $args['post_id'] );
-		$elements = $this->read_elements( $post_id );
+		$elements = $this->load_elements_for_write( $post_id );
+		if ( is_wp_error( $elements ) ) {
+			return $elements;
+		}
 		$settings = isset( $args['settings'] ) && is_array( $args['settings'] ) ? $args['settings'] : array();
 
 		if ( ! $this->update_element_recursive( $elements, (string) $args['element_id'], $settings ) ) {
@@ -714,7 +830,10 @@ class Open_MCP_Module_Elementor {
 
 	public function add_container( $args ) {
 		$post_id  = absint( $args['post_id'] );
-		$elements = $this->read_elements( $post_id );
+		$elements = $this->load_elements_for_write( $post_id );
+		if ( is_wp_error( $elements ) ) {
+			return $elements;
+		}
 		$new_id   = $this->generate_id();
 		$children = isset( $args['elements'] ) && is_array( $args['elements'] ) ? $this->normalize_elements( $args['elements'] ) : array();
 
@@ -729,7 +848,7 @@ class Open_MCP_Module_Elementor {
 		$pos = isset( $args['position'] ) ? $args['position'] : null;
 		if ( ! empty( $args['parent_id'] ) ) {
 			if ( ! $this->insert_into_parent_recursive( $elements, (string) $args['parent_id'], $container, $pos ) ) {
-				return new WP_Error( 'parent_not_found', 'Parent container ID not found.' );
+				return new WP_Error( 'parent_not_found', 'Parent container ID not found (or it is a widget, which cannot hold other elements).' );
 			}
 		} elseif ( null !== $pos && is_numeric( $pos ) ) {
 				array_splice( $elements, max( 0, (int) $pos ), 0, array( $container ) );
@@ -750,8 +869,14 @@ class Open_MCP_Module_Elementor {
 
 	public function add_widget( $args ) {
 		$post_id  = absint( $args['post_id'] );
-		$elements = $this->read_elements( $post_id );
-		$new_id   = $this->generate_id();
+		$elements = $this->load_elements_for_write( $post_id );
+		if ( is_wp_error( $elements ) ) {
+			return $elements;
+		}
+		$new_id = $this->generate_id();
+		if ( '' === sanitize_key( (string) $args['widget_type'] ) ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'widget_type is required, for example heading or text-editor.', 'open-mcp' ) );
+		}
 
 		$widget = array(
 			'id'         => $new_id,
@@ -763,7 +888,7 @@ class Open_MCP_Module_Elementor {
 
 		$pos = isset( $args['position'] ) ? $args['position'] : null;
 		if ( ! $this->insert_into_parent_recursive( $elements, (string) $args['parent_id'], $widget, $pos ) ) {
-			return new WP_Error( 'parent_not_found', 'Target parent container/column ID not found.' );
+			return new WP_Error( 'parent_not_found', 'Target parent container/column ID not found (or it is a widget, which cannot hold other elements).' );
 		}
 
 		$res = $this->save_elements( $post_id, $elements );
@@ -780,8 +905,11 @@ class Open_MCP_Module_Elementor {
 
 	public function delete_element( $args ) {
 		$post_id  = absint( $args['post_id'] );
-		$elements = $this->read_elements( $post_id );
-		$removed  = $this->remove_element_recursive( $elements, (string) $args['element_id'] );
+		$elements = $this->load_elements_for_write( $post_id );
+		if ( is_wp_error( $elements ) ) {
+			return $elements;
+		}
+		$removed = $this->remove_element_recursive( $elements, (string) $args['element_id'] );
 		if ( null === $removed ) {
 			return new WP_Error( 'not_found', 'Element ID not found.' );
 		}
@@ -798,17 +926,26 @@ class Open_MCP_Module_Elementor {
 
 	public function move_element( $args ) {
 		$post_id  = absint( $args['post_id'] );
-		$elements = $this->read_elements( $post_id );
-		$removed  = $this->remove_element_recursive( $elements, (string) $args['element_id'] );
+		$elements = $this->load_elements_for_write( $post_id );
+		if ( is_wp_error( $elements ) ) {
+			return $elements;
+		}
+		$removed = $this->remove_element_recursive( $elements, (string) $args['element_id'] );
 		if ( null === $removed ) {
 			return new WP_Error( 'not_found', 'Element ID not found.' );
 		}
 
 		$pos       = isset( $args['position'] ) ? $args['position'] : null;
 		$target_id = isset( $args['target_parent_id'] ) ? (string) $args['target_parent_id'] : '';
+		if ( '' === $target_id && ( ! isset( $removed['elType'] ) || ! in_array( $removed['elType'], array( 'container', 'section' ), true ) ) ) {
+			return new WP_Error( 'invalid_structure', __( 'Only containers and sections can sit at the top level. Give a target_parent_id for widgets and columns.', 'open-mcp' ) );
+		}
+		if ( isset( $removed['elType'] ) && 'container' === $removed['elType'] ) {
+			$removed['isInner'] = ( '' !== $target_id );
+		}
 		if ( '' !== $target_id ) {
 			if ( ! $this->insert_into_parent_recursive( $elements, $target_id, $removed, $pos ) ) {
-				return new WP_Error( 'target_not_found', 'Target parent container/column not found.' );
+				return new WP_Error( 'target_not_found', 'Target parent not found. It must be a container or column that is not inside the element being moved.' );
 			}
 		} elseif ( null !== $pos && is_numeric( $pos ) ) {
 				array_splice( $elements, max( 0, (int) $pos ), 0, array( $removed ) );
@@ -829,8 +966,11 @@ class Open_MCP_Module_Elementor {
 
 	public function duplicate_element( $args ) {
 		$post_id  = absint( $args['post_id'] );
-		$elements = $this->read_elements( $post_id );
-		$new_id   = $this->duplicate_element_recursive( $elements, (string) $args['element_id'] );
+		$elements = $this->load_elements_for_write( $post_id );
+		if ( is_wp_error( $elements ) ) {
+			return $elements;
+		}
+		$new_id = $this->duplicate_element_recursive( $elements, (string) $args['element_id'] );
 		if ( null === $new_id ) {
 			return new WP_Error( 'not_found', 'Element ID not found.' );
 		}
@@ -847,9 +987,15 @@ class Open_MCP_Module_Elementor {
 
 	public function find_and_replace_text( $args ) {
 		$post_id  = absint( $args['post_id'] );
-		$elements = $this->read_elements( $post_id );
-		$count    = 0;
-		$updated  = $this->replace_strings_recursive( $elements, (string) $args['search'], (string) $args['replace'], $count );
+		$elements = $this->load_elements_for_write( $post_id );
+		if ( is_wp_error( $elements ) ) {
+			return $elements;
+		}
+		if ( '' === (string) $args['search'] ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'The search string cannot be empty.', 'open-mcp' ) );
+		}
+		$count   = 0;
+		$updated = $this->replace_in_settings( $elements, (string) $args['search'], (string) $args['replace'], $count );
 		if ( 0 === $count ) {
 			return array(
 				'updated'      => false,
@@ -869,6 +1015,9 @@ class Open_MCP_Module_Elementor {
 
 	public function get_page_settings( $args ) {
 		$post_id = absint( $args['post_id'] );
+		if ( ! get_post( $post_id ) ) {
+			return new WP_Error( 'not_found', 'Post not found.' );
+		}
 		return array(
 			'post_id'       => $post_id,
 			'wp_template'   => get_post_meta( $post_id, '_wp_page_template', true ),
@@ -878,13 +1027,24 @@ class Open_MCP_Module_Elementor {
 
 	public function update_page_settings( $args ) {
 		$post_id = absint( $args['post_id'] );
+		$post    = $this->get_target_post( $post_id );
+		if ( is_wp_error( $post ) ) {
+			return $post;
+		}
+		$template = '';
+		if ( ! empty( $args['wp_template'] ) ) {
+			$template = $this->check_template( (string) $args['wp_template'], $post );
+			if ( is_wp_error( $template ) ) {
+				return $template;
+			}
+		}
 		if ( isset( $args['page_settings'] ) && is_array( $args['page_settings'] ) ) {
 			$current = get_post_meta( $post_id, '_elementor_page_settings', true );
 			$merged  = array_merge( is_array( $current ) ? $current : array(), $args['page_settings'] );
 			update_post_meta( $post_id, '_elementor_page_settings', wp_slash( $merged ) );
 		}
-		if ( ! empty( $args['wp_template'] ) ) {
-			update_post_meta( $post_id, '_wp_page_template', sanitize_text_field( (string) $args['wp_template'] ) );
+		if ( '' !== $template ) {
+			update_post_meta( $post_id, '_wp_page_template', $template );
 		}
 		$this->flush_elementor_css( $post_id );
 		return array(

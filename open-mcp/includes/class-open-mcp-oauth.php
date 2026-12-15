@@ -23,6 +23,7 @@ class Open_MCP_OAuth {
 	const ACCESS_TTL         = DAY_IN_SECONDS;
 	const REFRESH_TTL        = 180 * DAY_IN_SECONDS;
 	const CODE_TTL           = 300;
+	const ROTATED_TTL        = 30 * DAY_IN_SECONDS;
 	const MAX_DCR_CLIENTS    = 200;
 	const DCR_PER_IP_PER_HR  = 10;
 	const DCR_UNUSED_MAX_AGE = 30 * DAY_IN_SECONDS;
@@ -156,11 +157,22 @@ class Open_MCP_OAuth {
 	 */
 	public static function is_valid_redirect_uri( $uri ) {
 		$uri = (string) $uri;
-		if ( '' === $uri || strlen( $uri ) > 2000 || preg_match( '/[\s<>"]/', $uri ) || false !== strpos( $uri, '#' ) ) {
+		// No whitespace, control characters, quotes, backslashes or fragments. Browsers and PHP disagree on how
+		// some of these parse, and the consent screen must show the host the browser will really go to.
+		if ( '' === $uri || strlen( $uri ) > 2000 || preg_match( '/[\x00-\x20\x7f<>"\'`\\\\^{}|#]/', $uri ) ) {
 			return false;
 		}
 		$parts = wp_parse_url( $uri );
 		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) ) {
+			return false;
+		}
+		// user:pass@host URLs make "trusted.example@evil.example" look-alikes possible.
+		if ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return false;
+		}
+		// The redirect is sent with wp_redirect(), which strips characters it considers unsafe. Refuse any URI
+		// that would be altered on the way out, so what was validated is exactly what the browser receives.
+		if ( wp_sanitize_redirect( $uri ) !== $uri ) {
 			return false;
 		}
 		$scheme = strtolower( $parts['scheme'] );
@@ -326,6 +338,36 @@ class Open_MCP_OAuth {
 	}
 
 	/**
+	 * When the registration table is full, drop the oldest clients nobody ever authorized (at least an hour old),
+	 * so a burst of junk registrations can't lock real clients out for 30 days.
+	 */
+	private function evict_unauthorized_clients() {
+		$in_use = array();
+		foreach ( $this->get_tokens() as $rec ) {
+			if ( ! empty( $rec['client_id'] ) ) {
+				$in_use[ (string) $rec['client_id'] ] = true;
+			}
+		}
+		$clients = $this->get_dcr_clients();
+		$idle    = array();
+		foreach ( $clients as $cid => $c ) {
+			$created = (int) ( $c['created_at'] ?? 0 );
+			if ( empty( $in_use[ $cid ] ) && ( time() - $created ) > HOUR_IN_SECONDS ) {
+				$idle[ $cid ] = $created;
+			}
+		}
+		if ( empty( $idle ) ) {
+			return;
+		}
+		asort( $idle );
+		$drop = array_slice( array_keys( $idle ), 0, (int) ceil( self::MAX_DCR_CLIENTS / 4 ) );
+		foreach ( $drop as $cid ) {
+			unset( $clients[ $cid ] );
+		}
+		update_option( 'open_mcp_oauth_clients', $clients, false );
+	}
+
+	/**
 	 * Look up a client (static or dynamically registered).
 	 *
 	 * @param string $client_id Client ID.
@@ -376,6 +418,30 @@ class Open_MCP_OAuth {
 			return true; // Public client (token_endpoint_auth_method=none); PKCE protects the code.
 		}
 		return '' !== $client_secret && hash_equals( $client['secret_hash'], Open_MCP_Core::hash_token( $client_secret ) );
+	}
+
+	/**
+	 * Nonce action for one specific consent request, so an approval can't be replayed for another client,
+	 * redirect URI or PKCE challenge.
+	 *
+	 * @param string $client_id      Client ID.
+	 * @param string $redirect_uri   Redirect URI.
+	 * @param string $code_challenge PKCE challenge.
+	 * @return string
+	 */
+	private static function consent_nonce_action( $client_id, $redirect_uri, $code_challenge ) {
+		return 'omcp_oauth_consent_' . hash( 'sha256', $client_id . '|' . $redirect_uri . '|' . $code_challenge );
+	}
+
+	/**
+	 * Read a request parameter as a string; arrays and objects become an empty string.
+	 *
+	 * @param array  $params Parameters.
+	 * @param string $key    Key.
+	 * @return string
+	 */
+	private static function str_param( $params, $key ) {
+		return ( is_array( $params ) && isset( $params[ $key ] ) && is_scalar( $params[ $key ] ) ) ? (string) $params[ $key ] : '';
 	}
 
 	/**
@@ -612,7 +678,7 @@ class Open_MCP_OAuth {
 		// Handle consent form POST.
 		if ( 'POST' === $method ) {
 			$nonce = isset( $_POST['omcp_oauth_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['omcp_oauth_nonce'] ) ) : '';
-			if ( ! wp_verify_nonce( $nonce, 'omcp_oauth_consent' ) ) {
+			if ( ! wp_verify_nonce( $nonce, self::consent_nonce_action( $client['client_id'], $redirect_uri, $code_challenge ) ) ) {
 				wp_die( esc_html__( 'Security check failed. Please go back and try again.', 'open-mcp' ), esc_html__( 'Invalid Nonce', 'open-mcp' ), array( 'response' => 403 ) );
 			}
 			$decision = isset( $_POST['decision'] ) ? sanitize_key( wp_unslash( $_POST['decision'] ) ) : '';
@@ -737,7 +803,7 @@ class Open_MCP_OAuth {
 					<div><strong><?php esc_html_e( 'Requested scopes:', 'open-mcp' ); ?></strong> <?php echo esc_html( implode( ' ', $scopes ) ); ?></div>
 				</div>
 				<form method="post" action="<?php echo esc_url( $this->get_authorize_url() ); ?>">
-					<?php wp_nonce_field( 'omcp_oauth_consent', 'omcp_oauth_nonce', false ); ?>
+					<?php wp_nonce_field( self::consent_nonce_action( $client['client_id'], $redirect_uri, $code_challenge ), 'omcp_oauth_nonce', false ); ?>
 					<input type="hidden" name="client_id" value="<?php echo esc_attr( $client['client_id'] ); ?>" />
 					<input type="hidden" name="redirect_uri" value="<?php echo esc_attr( $redirect_uri ); ?>" />
 					<input type="hidden" name="response_type" value="code" />
@@ -849,6 +915,7 @@ class Open_MCP_OAuth {
 		$clients = $this->get_dcr_clients();
 		if ( count( $clients ) >= self::MAX_DCR_CLIENTS ) {
 			$this->purge_stale();
+			$this->evict_unauthorized_clients();
 			$clients = $this->get_dcr_clients();
 			if ( count( $clients ) >= self::MAX_DCR_CLIENTS ) {
 				return $this->oauth_error( 'temporarily_unavailable', 'Client registration limit reached. An administrator must revoke unused OAuth apps.', 503 );
@@ -899,8 +966,8 @@ class Open_MCP_OAuth {
 	 * @return array Two items: client_id, client_secret.
 	 */
 	private function read_client_credentials( WP_REST_Request $request, $params ) {
-		$client_id     = isset( $params['client_id'] ) ? sanitize_text_field( (string) $params['client_id'] ) : '';
-		$client_secret = isset( $params['client_secret'] ) ? (string) $params['client_secret'] : '';
+		$client_id     = sanitize_text_field( self::str_param( $params, 'client_id' ) );
+		$client_secret = self::str_param( $params, 'client_secret' );
 
 		$auth_header = $request->get_header( 'authorization' );
 		if ( is_string( $auth_header ) && stripos( $auth_header, 'Basic ' ) === 0 ) {
@@ -975,6 +1042,25 @@ class Open_MCP_OAuth {
 	}
 
 	/**
+	 * Revoke everything descended from a spent refresh token: follow the rotation chain to the live token
+	 * and remove it together with its access tokens.
+	 *
+	 * @param array  $tokens Token store (modified).
+	 * @param string $r_hash Hash of the replayed refresh token.
+	 */
+	private function revoke_chain( &$tokens, $r_hash ) {
+		$guard = 0;
+		while ( isset( $tokens[ $r_hash ] ) && $guard++ < 1000 ) {
+			$next = isset( $tokens[ $r_hash ]['next'] ) ? (string) $tokens[ $r_hash ]['next'] : '';
+			$this->revoke_family( $tokens, $r_hash );
+			if ( '' === $next ) {
+				break;
+			}
+			$r_hash = $next;
+		}
+	}
+
+	/**
 	 * OAuth 2.1 Token endpoint (authorization_code with PKCE + rotating refresh_token).
 	 *
 	 * @param WP_REST_Request $request Request.
@@ -989,7 +1075,7 @@ class Open_MCP_OAuth {
 			}
 		}
 
-		$grant_type = isset( $params['grant_type'] ) ? sanitize_text_field( (string) $params['grant_type'] ) : '';
+		$grant_type = sanitize_text_field( self::str_param( $params, 'grant_type' ) );
 		$creds      = $this->read_client_credentials( $request, $params );
 
 		$client = $this->lookup_client( $creds[0] );
@@ -997,19 +1083,27 @@ class Open_MCP_OAuth {
 			return $this->oauth_error( 'invalid_client', 'Client authentication failed.', 401 );
 		}
 
+		$settings = $this->core->get_settings();
+		if ( empty( $settings['enabled'] ) ) {
+			return $this->oauth_error( 'temporarily_unavailable', 'Open MCP is disabled.', 503 );
+		}
+
 		$tokens = $this->get_tokens();
 
 		if ( 'authorization_code' === $grant_type ) {
-			$code          = isset( $params['code'] ) ? (string) $params['code'] : '';
-			$code_verifier = isset( $params['code_verifier'] ) ? (string) $params['code_verifier'] : '';
-			$redirect_uri  = isset( $params['redirect_uri'] ) ? (string) $params['redirect_uri'] : '';
+			$code          = self::str_param( $params, 'code' );
+			$code_verifier = self::str_param( $params, 'code_verifier' );
+			$redirect_uri  = self::str_param( $params, 'redirect_uri' );
 
 			$t_key = 'omcp_oauth_code_' . hash( 'sha256', $code );
 			$saved = '' !== $code ? get_transient( $t_key ) : false;
 			if ( ! is_array( $saved ) ) {
 				return $this->oauth_error( 'invalid_grant', 'Authorization code expired or invalid.' );
 			}
-			delete_transient( $t_key ); // Single use.
+			// Single use. If two requests race for the same code, only the one that actually deletes it continues.
+			if ( ! delete_transient( $t_key ) ) {
+				return $this->oauth_error( 'invalid_grant', 'Authorization code expired or invalid.' );
+			}
 
 			if ( ! hash_equals( (string) $saved['client_id'], $client['client_id'] ) ) {
 				return $this->oauth_error( 'invalid_grant', 'Authorization code was issued to another client.' );
@@ -1038,8 +1132,15 @@ class Open_MCP_OAuth {
 		}
 
 		if ( 'refresh_token' === $grant_type ) {
-			$refresh_token = isset( $params['refresh_token'] ) ? (string) $params['refresh_token'] : '';
+			$refresh_token = self::str_param( $params, 'refresh_token' );
 			$r_hash        = hash( 'sha256', $refresh_token );
+			if ( '' !== $refresh_token && isset( $tokens[ $r_hash ] ) && 'rotated' === $tokens[ $r_hash ]['type'] ) {
+				// A refresh token that was already exchanged is being replayed: either it leaked or the client is
+				// confused. OAuth 2.1 says to assume theft and end the whole chain, so the admin must reconnect.
+				$this->revoke_chain( $tokens, $r_hash );
+				$this->save_tokens( $tokens );
+				return $this->oauth_error( 'invalid_grant', 'Refresh token was already used. The connection has been revoked; please authorize again.' );
+			}
 			if ( '' === $refresh_token || ! isset( $tokens[ $r_hash ] ) || 'refresh' !== $tokens[ $r_hash ]['type'] ) {
 				return $this->oauth_error( 'invalid_grant', 'Invalid refresh token.' );
 			}
@@ -1060,7 +1161,7 @@ class Open_MCP_OAuth {
 
 			$scopes = isset( $record['scopes'] ) && is_array( $record['scopes'] ) ? $record['scopes'] : self::SUPPORTED_SCOPES;
 			if ( ! empty( $params['scope'] ) ) {
-				$narrow = self::parse_scopes( (string) $params['scope'] );
+				$narrow = self::parse_scopes( self::str_param( $params, 'scope' ) );
 				if ( false === $narrow || array_diff( $narrow, $scopes ) ) {
 					return $this->oauth_error( 'invalid_scope', 'Requested scope exceeds the original grant.' );
 				}
@@ -1070,6 +1171,13 @@ class Open_MCP_OAuth {
 			// Rotate: the old refresh token and its access tokens stop working.
 			$this->revoke_family( $tokens, $r_hash );
 			$body = $this->issue_tokens( $tokens, $client['client_id'], (int) $record['user_id'], $scopes );
+			// Remember the spent token (hash only) so a replay can be recognised and the chain shut down.
+			$tokens[ $r_hash ] = array(
+				'type'       => 'rotated',
+				'client_id'  => $client['client_id'],
+				'next'       => hash( 'sha256', $body['refresh_token'] ),
+				'expires_at' => time() + self::ROTATED_TTL,
+			);
 			$this->save_tokens( $tokens );
 
 			$res = new WP_REST_Response( $body, 200 );
@@ -1092,7 +1200,7 @@ class Open_MCP_OAuth {
 			$json   = $request->get_json_params();
 			$params = is_array( $json ) ? $json : array();
 		}
-		$token     = isset( $params['token'] ) ? (string) $params['token'] : '';
+		$token     = self::str_param( $params, 'token' );
 		$creds     = $this->read_client_credentials( $request, $params );
 		$client_id = $creds[0];
 
@@ -1142,6 +1250,13 @@ class Open_MCP_OAuth {
 		$cid        = isset( $rec['client_id'] ) ? (string) $rec['client_id'] : '';
 		$registered = $this->get_dcr_clients();
 		$cname      = ! empty( $registered[ $cid ]['client_name'] ) ? $registered[ $cid ]['client_name'] : __( 'OAuth 2.1 Client', 'open-mcp' );
+		if ( ! isset( $registered[ $cid ] ) ) {
+			$static = $this->load_static();
+			if ( ! hash_equals( (string) $static['client_id'], $cid ) ) {
+				return false; // The client this token was issued to no longer exists.
+			}
+			$cname = __( 'Open MCP Static OAuth Client', 'open-mcp' );
+		}
 
 		return array(
 			'user_id'     => (int) $rec['user_id'],

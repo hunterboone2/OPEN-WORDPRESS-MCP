@@ -136,7 +136,10 @@ class Open_MCP_Module_Playground {
 	public function run_wp_query( $args ) {
 		$qargs                   = is_array( $args['query_args'] ) ? $args['query_args'] : array();
 		$qargs['posts_per_page'] = isset( $qargs['posts_per_page'] ) ? min( 50, max( 1, absint( $qargs['posts_per_page'] ) ) ) : 10;
-		$query                   = new WP_Query( $qargs );
+		// These would bypass the 50-post cap or return something other than post objects.
+		unset( $qargs['nopaging'], $qargs['fields'], $qargs['posts_per_archive_page'], $qargs['showposts'] );
+		$qargs['nopaging'] = false;
+		$query             = new WP_Query( $qargs );
 
 		return array(
 			'found_posts' => (int) $query->found_posts,

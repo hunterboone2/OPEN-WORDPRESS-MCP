@@ -244,6 +244,10 @@ class Open_MCP_Module_Themes_Plugins {
 
 	public function update_custom_css( $args ) {
 		$css = (string) $args['css'];
+		// Same rule the Customizer applies: CSS must not contain markup.
+		if ( preg_match( '#</?\w+#', $css ) ) {
+			return new WP_Error( 'illegal_markup', __( 'Markup is not allowed in CSS.', 'open-mcp' ) );
+		}
 		if ( ! empty( $args['append'] ) ) {
 			$css = trim( wp_get_custom_css() ) . "\n\n" . $css;
 		}
@@ -300,6 +304,9 @@ class Open_MCP_Module_Themes_Plugins {
 		$file = (string) $args['plugin_file'];
 		if ( plugin_basename( OPEN_MCP_FILE ) === $file ) {
 			return new WP_Error( 'protected', 'Cannot deactivate Open MCP via MCP.' );
+		}
+		if ( 0 !== validate_file( $file ) || ! is_plugin_active( $file ) ) {
+			return new WP_Error( 'not_found', 'That plugin is not active.' );
 		}
 		deactivate_plugins( $file );
 		return array(

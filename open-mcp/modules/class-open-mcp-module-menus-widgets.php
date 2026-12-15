@@ -220,6 +220,9 @@ class Open_MCP_Module_Menus_Widgets {
 			$data['menu-item-url']  = ! empty( $args['url'] ) ? esc_url_raw( (string) $args['url'] ) : '#';
 			$data['menu-item-type'] = 'custom';
 		}
+		if ( ! wp_get_nav_menu_object( absint( $args['menu_id'] ) ) ) {
+			return new WP_Error( 'not_found', 'Menu not found.' );
+		}
 		$id = wp_update_nav_menu_item( absint( $args['menu_id'] ), 0, wp_slash( $data ) );
 		if ( is_wp_error( $id ) ) {
 			return $id;
@@ -228,7 +231,29 @@ class Open_MCP_Module_Menus_Widgets {
 	}
 
 	public function menus_update_item( $args ) {
-		$data = array( 'menu-item-status' => 'publish' );
+		$item = get_post( absint( $args['item_id'] ) );
+		if ( ! $item || 'nav_menu_item' !== $item->post_type ) {
+			return new WP_Error( 'not_found', 'Menu item not found.' );
+		}
+		// wp_update_nav_menu_item() resets every field that is not passed (a page link would silently become an
+		// empty custom link), so start from the item's current values and overlay the requested changes.
+		$current = wp_setup_nav_menu_item( $item );
+		$data    = array(
+			'menu-item-db-id'       => $item->ID,
+			'menu-item-object-id'   => $current->object_id,
+			'menu-item-object'      => $current->object,
+			'menu-item-parent-id'   => $current->menu_item_parent,
+			'menu-item-position'    => $item->menu_order,
+			'menu-item-type'        => $current->type,
+			'menu-item-title'       => $current->post_title,
+			'menu-item-url'         => $current->url,
+			'menu-item-description' => $current->description,
+			'menu-item-attr-title'  => $current->attr_title,
+			'menu-item-target'      => $current->target,
+			'menu-item-classes'     => implode( ' ', (array) $current->classes ),
+			'menu-item-xfn'         => $current->xfn,
+			'menu-item-status'      => 'publish',
+		);
 		if ( isset( $args['title'] ) ) {
 			$data['menu-item-title'] = sanitize_text_field( (string) $args['title'] );
 		}
@@ -249,7 +274,12 @@ class Open_MCP_Module_Menus_Widgets {
 	}
 
 	public function menus_delete_item( $args ) {
-		return array( 'deleted' => (bool) wp_delete_post( absint( $args['item_id'] ), true ) );
+		// wp_delete_post() deletes anything; make sure this ID is a menu item and not a page.
+		$item = get_post( absint( $args['item_id'] ) );
+		if ( ! $item || 'nav_menu_item' !== $item->post_type ) {
+			return new WP_Error( 'not_found', 'Menu item not found.' );
+		}
+		return array( 'deleted' => (bool) wp_delete_post( $item->ID, true ) );
 	}
 
 	public function menus_list_locations() {
