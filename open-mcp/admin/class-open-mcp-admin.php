@@ -16,6 +16,141 @@ class Open_MCP_Admin {
 		$this->core = $core;
 		add_action( 'admin_menu', array( $this, 'add_menu' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_assets' ) );
+		add_action( 'wp_dashboard_setup', array( $this, 'add_dashboard_widget' ) );
+	}
+
+	/**
+	 * Register the wp-admin Dashboard widget (administrators only).
+	 */
+	public function add_dashboard_widget() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		wp_add_dashboard_widget( 'open_mcp_dashboard_widget', __( 'Open MCP', 'open-mcp' ), array( $this, 'render_dashboard_widget' ) );
+	}
+
+	/**
+	 * One usage bar: "used / limit" with a colored track, or a plain count when there is no limit.
+	 *
+	 * @param string $label Client name.
+	 * @param array  $usage Usage summary from Open_MCP_Core::client_usage_summary().
+	 */
+	private function render_usage_bar( $label, $usage ) {
+		$periods = array(
+			'hour'  => __( 'this hour', 'open-mcp' ),
+			'day'   => __( 'today', 'open-mcp' ),
+			'month' => __( 'this month', 'open-mcp' ),
+		);
+		$level   = $usage['percent'] >= 90 ? 'high' : ( $usage['percent'] >= 75 ? 'mid' : 'low' );
+		echo '<div class="omcp-w-usage">';
+		echo '<div class="omcp-w-usage-head"><strong>' . esc_html( $label ) . '</strong><span>';
+		if ( $usage['limit'] > 0 ) {
+			/* translators: 1: calls used, 2: call limit, 3: period, for example "today". */
+			echo esc_html( sprintf( __( '%1$s / %2$s calls %3$s', 'open-mcp' ), number_format_i18n( $usage['used'] ), number_format_i18n( $usage['limit'] ), $periods[ $usage['period'] ] ) );
+		} else {
+			/* translators: %s: number of calls. */
+			echo esc_html( sprintf( __( '%s calls today, no limit', 'open-mcp' ), number_format_i18n( $usage['day'] ) ) );
+		}
+		echo '</span></div>';
+		if ( $usage['limit'] > 0 ) {
+			printf(
+				'<div class="omcp-w-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="%1$d" aria-label="%2$s"><div class="omcp-w-fill omcp-w-fill-%3$s" style="width:%1$d%%"></div></div>',
+				(int) $usage['percent'],
+				esc_attr( $label ),
+				esc_attr( $level )
+			);
+			echo '<div class="omcp-w-usage-foot">';
+			if ( $usage['used'] >= $usage['limit'] ) {
+				/* translators: %s: time until reset, for example "5 hours". */
+				echo esc_html( sprintf( __( 'Limit reached. Resets in %s.', 'open-mcp' ), $usage['resets_in'] ) );
+			} else {
+				/* translators: %s: time until reset, for example "5 hours". */
+				echo esc_html( sprintf( __( 'Resets in %s', 'open-mcp' ), $usage['resets_in'] ) );
+			}
+			echo '</div>';
+		}
+		echo '</div>';
+	}
+
+	/**
+	 * Dashboard widget: server status, call volume, per-client usage bars, pending approvals, recent activity.
+	 */
+	public function render_dashboard_widget() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$data = $this->core->get_dashboard_summary();
+		$url  = admin_url( 'admin.php?page=open-mcp' );
+
+		echo '<div class="omcp-widget">';
+
+		echo '<p class="omcp-w-status">';
+		if ( $data['enabled'] ) {
+			echo '<span class="omcp-w-pill omcp-w-pill-on">' . esc_html__( 'Server on', 'open-mcp' ) . '</span>';
+		} else {
+			echo '<span class="omcp-w-pill omcp-w-pill-off">' . esc_html__( 'Server off', 'open-mcp' ) . '</span>';
+		}
+		if ( $data['read_only'] ) {
+			echo ' <span class="omcp-w-pill">' . esc_html__( 'Read-only', 'open-mcp' ) . '</span>';
+		}
+		if ( $data['approval'] ) {
+			echo ' <span class="omcp-w-pill">' . esc_html__( 'Approval mode', 'open-mcp' ) . '</span>';
+		}
+		echo '</p>';
+
+		echo '<div class="omcp-w-stats">';
+		$stats = array(
+			array( $data['calls']['hour'], __( 'Calls this hour', 'open-mcp' ) ),
+			array( $data['calls']['day'], __( 'Calls today', 'open-mcp' ) ),
+			array( $data['calls']['month'], __( 'Calls this month', 'open-mcp' ) ),
+			array( $data['pending'], __( 'Pending approvals', 'open-mcp' ) ),
+		);
+		foreach ( $stats as $stat ) {
+			echo '<div class="omcp-w-stat"><span class="omcp-w-num">' . esc_html( number_format_i18n( $stat[0] ) ) . '</span><span class="omcp-w-lbl">' . esc_html( $stat[1] ) . '</span></div>';
+		}
+		echo '</div>';
+
+		if ( $data['pending'] > 0 ) {
+			echo '<p class="omcp-w-notice">';
+			/* translators: %s: number of edits. */
+			echo esc_html( sprintf( _n( '%s edit is waiting for your review.', '%s edits are waiting for your review.', $data['pending'], 'open-mcp' ), number_format_i18n( $data['pending'] ) ) );
+			echo ' <a href="' . esc_url( $url . '#editor' ) . '">' . esc_html__( 'Review', 'open-mcp' ) . '</a></p>';
+		}
+
+		echo '<h3>' . esc_html__( 'Client usage', 'open-mcp' ) . '</h3>';
+		if ( empty( $data['clients'] ) ) {
+			echo '<p class="description">' . esc_html__( 'No client tokens yet. Create one under Models & Clients to set a usage limit.', 'open-mcp' ) . '</p>';
+		} else {
+			foreach ( array_slice( $data['clients'], 0, 5 ) as $client ) {
+				$this->render_usage_bar( $client['name'], $client['usage'] );
+			}
+			if ( count( $data['clients'] ) > 5 ) {
+				/* translators: %s: number of clients not shown. */
+				echo '<p class="description">' . esc_html( sprintf( __( 'And %s more.', 'open-mcp' ), number_format_i18n( count( $data['clients'] ) - 5 ) ) ) . '</p>';
+			}
+		}
+
+		echo '<h3>' . esc_html__( 'Recent activity', 'open-mcp' ) . '</h3>';
+		if ( ! $data['audit_logging'] ) {
+			echo '<p class="description">' . esc_html__( 'Audit logging is off.', 'open-mcp' ) . '</p>';
+		} elseif ( empty( $data['recent'] ) ) {
+			echo '<p class="description">' . esc_html__( 'No tool calls recorded yet.', 'open-mcp' ) . '</p>';
+		} else {
+			echo '<ul class="omcp-w-recent">';
+			foreach ( $data['recent'] as $row ) {
+				$stamp = strtotime( get_gmt_from_date( $row['time'] ) . ' UTC' );
+				echo '<li><code>' . esc_html( $row['tool'] ) . '</code> ';
+				echo '<span class="omcp-w-st omcp-w-st-' . esc_attr( 'ok' === $row['status'] ? 'ok' : 'bad' ) . '">' . esc_html( $row['status'] ) . '</span> ';
+				echo '<span class="omcp-w-meta">' . esc_html( $row['client'] ) . ' · ';
+				/* translators: %s: time span, for example "5 mins". */
+				echo esc_html( sprintf( __( '%s ago', 'open-mcp' ), human_time_diff( $stamp ? $stamp : time(), time() ) ) );
+				echo '</span></li>';
+			}
+			echo '</ul>';
+		}
+
+		echo '<p class="omcp-w-links"><a class="button button-primary" href="' . esc_url( $url ) . '">' . esc_html__( 'Open MCP dashboard', 'open-mcp' ) . '</a> <a class="button" href="' . esc_url( $url . '#clients' ) . '">' . esc_html__( 'Manage limits', 'open-mcp' ) . '</a></p>';
+		echo '</div>';
 	}
 
 	public function add_menu() {
@@ -31,6 +166,10 @@ class Open_MCP_Admin {
 	}
 
 	public function enqueue_assets( $hook ) {
+		if ( 'index.php' === $hook && current_user_can( 'manage_options' ) ) {
+			wp_enqueue_style( 'open-mcp-widget', OPEN_MCP_URL . 'admin/assets/widget.css', array(), OPEN_MCP_VERSION );
+			return;
+		}
 		if ( 'toplevel_page_open-mcp' !== $hook ) {
 			return;
 		}
@@ -248,10 +387,19 @@ class Open_MCP_Admin {
 										<option value="read_only"><?php esc_html_e( 'Read-Only (Inspection Only)', 'open-mcp' ); ?></option>
 									</select>
 								</div>
-								<div style="display:flex;align-items:flex-end;">
-									<button class="button button-primary" id="cli-add-btn" style="width:100%;"><?php esc_html_e( '+ Add MCP Client', 'open-mcp' ); ?></button>
+								<div>
+									<label class="omcp-label" for="cli-limit"><?php esc_html_e( 'Usage Limit (tool calls, 0 = no limit)', 'open-mcp' ); ?></label>
+									<div class="omcp-input-row">
+										<input type="number" id="cli-limit" class="omcp-input" min="0" max="1000000" step="1" value="0" />
+										<select id="cli-period" class="omcp-input" aria-label="<?php esc_attr_e( 'Limit period', 'open-mcp' ); ?>">
+											<option value="hour"><?php esc_html_e( 'per hour', 'open-mcp' ); ?></option>
+											<option value="day" selected><?php esc_html_e( 'per day', 'open-mcp' ); ?></option>
+											<option value="month"><?php esc_html_e( 'per month', 'open-mcp' ); ?></option>
+										</select>
+									</div>
 								</div>
 							</div>
+							<button class="button button-primary" id="cli-add-btn" style="margin-top:10px;"><?php esc_html_e( '+ Add MCP Client', 'open-mcp' ); ?></button>
 						</div>
 
 						<div id="omcp-clients-list" class="omcp-list"></div>

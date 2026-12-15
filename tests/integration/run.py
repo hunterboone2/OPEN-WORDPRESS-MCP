@@ -184,6 +184,7 @@ $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '\\_transient
 $wpdb->query( "TRUNCATE {$wpdb->prefix}open_mcp_edits" );
 $wpdb->query( "TRUNCATE {$wpdb->prefix}open_mcp_snapshots" );
 $wpdb->query( "TRUNCATE {$wpdb->prefix}open_mcp_workspaces" );
+$wpdb->query( "TRUNCATE {$wpdb->prefix}open_mcp_usage" );
 delete_transient( 'elementor_activation_redirect' );
 """)
 settings(enabled=True, read_only_mode=False, require_approval=False, allow_dangerous_tools=False, cors_origins="", allow_query_token=False, allow_app_password=True, oauth_static_redirect_uris="", audit_logging=True)
@@ -903,6 +904,105 @@ if wp("echo defined( 'ELEMENTOR_VERSION' ) ? 'y' : 'n';") == "y":
     wp("wp_delete_post( %d, true );" % rp)
 else:
     print("skip  real Elementor checks (Elementor is not active on the test site)")
+
+# ---------------------------------------------------------------------------------------------------- USAGE LIMITS
+def usage_of(cid):
+    return json.loads(wp("$c = Open_MCP_Core::instance(); $all = $c->get_clients(); echo wp_json_encode( $c->client_usage_summary( $all['%s'] ) );" % cid))
+
+
+def new_client(name, **fields):
+    fields["name"] = name
+    return json.loads(wp("echo wp_json_encode( Open_MCP_Core::instance()->save_client( json_decode( %s, true ) ) );" % json.dumps(json.dumps(fields))))
+
+
+wp("global $wpdb; $wpdb->query( \"TRUNCATE {$wpdb->prefix}open_mcp_usage\" );")
+lim = new_client("t-limited", limit_calls=3, limit_period="hour")
+LT, LID = lim["token"], lim["id"]
+check("usage: limit is stored on the client", lim.get("limit_calls") == 3 and lim.get("limit_period") == "hour", lim)
+results = [call(LT, "wp_list_posts", {"per_page": 1})[0] for _ in range(3)]
+check("usage: calls under the limit work", all(results), results)
+ok, d, raw = call(LT, "wp_list_posts", {"per_page": 1})
+check("usage: the call over the limit is refused with a clear message", not ok and "Usage limit reached" in str(d) and "3 tool calls per hour" in str(d), d)
+check("usage: a refused call is a tool error, not a transport error", isinstance(raw, dict) and raw.get("result", {}).get("isError") is True, raw)
+u = usage_of(LID)
+check("usage: bar figures are right at the limit", u["used"] == 3 and u["limit"] == 3 and u["percent"] == 100 and u["remaining"] == 0, u)
+check("usage: refused calls do not inflate the counter", usage_of(LID)["used"] == 3)
+check("usage: tools/list and ping still work at the limit", len(tool_names(LT)) > 0 and rpc(LT, {"jsonrpc": "2.0", "id": 1, "method": "ping"})[0] == 200)
+check("usage: other clients are not affected", call(FU, "wp_list_posts", {"per_page": 1})[0])
+last = wp("global $wpdb; echo wp_json_encode( $wpdb->get_row( \"SELECT status, client, response_summary FROM {$wpdb->prefix}open_mcp_logs ORDER BY id DESC LIMIT 1 OFFSET 1\" ) );")
+check("usage: refused calls are in the audit log as blocked", '"blocked"' in last and "Usage limit reached" in last, last)
+
+NONCE_U = wp("echo wp_create_nonce( 'wp_rest' );", user=ADMIN_USER)
+jar_u = login(ADMIN_USER, ADMIN_PASS)
+st, body, _ = http("GET", BASE + "/wp-admin/admin-ajax.php?action=rest-nonce", jar=jar_u)
+NONCE_U = body.strip() if st == 200 and re.fullmatch(r"[0-9a-f]{10}", body.strip()) else NONCE_U
+st, body, _ = http("POST", API + "/admin/clients", {"id": LID, "name": "t-limited", "limit_calls": 5, "limit_period": "hour"}, {"X-WP-Nonce": NONCE_U}, jar=jar_u)
+j = json.loads(body)
+mine = [c for c in j.get("clients", []) if c["id"] == LID]
+check("usage: an administrator can raise the limit from wp-admin", st == 200 and mine and mine[0]["usage"]["limit"] == 5 and mine[0]["usage"]["used"] == 3, body[:300])
+check("usage: token hashes never reach the browser", "token_hash" not in body)
+check("usage: raising the limit lets the client call again", call(LT, "wp_list_posts", {"per_page": 1})[0])
+st, j, _ = rpc(LT, [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "wp_list_posts", "arguments": {"per_page": 1}}} for i in range(4)])
+errs = [bool(x.get("result", {}).get("isError")) for x in j] if isinstance(j, list) else []
+check("usage: every call in a batch is counted", errs == [False, True, True, True], errs)
+st, body, _ = http("POST", API + "/admin/clients/%s/reset-usage" % LID, {}, {"X-WP-Nonce": NONCE_U}, jar=jar_u)
+check("usage: reset clears the counter", st == 200 and usage_of(LID)["used"] == 0, body[:200])
+check("usage: reset needs a login", http("POST", API + "/admin/clients/%s/reset-usage" % LID, {})[0] in (401, 403))
+check("usage: a client token cannot reset its own usage", http("POST", API + "/admin/clients/%s/reset-usage" % LID, {}, {"Authorization": "Bearer " + LT})[0] in (401, 403))
+check("usage: reset of an unknown client is a 404", http("POST", API + "/admin/clients/cli_nope/reset-usage", {}, {"X-WP-Nonce": NONCE_U}, jar=jar_u)[0] == 404)
+
+# Parallel requests must not slip past the limit.
+import concurrent.futures
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    par = list(pool.map(lambda _: call(LT, "wp_list_posts", {"per_page": 1})[0], range(16)))
+check("usage: parallel calls cannot exceed the limit", par.count(True) == 5 and usage_of(LID)["used"] == 5, (par.count(True), usage_of(LID)))
+
+# A new window starts from zero: age the counters as if they belonged to the previous hour.
+wp("global $wpdb; $wpdb->query( $wpdb->prepare( \"UPDATE {$wpdb->prefix}open_mcp_usage SET window_key = CONCAT( window_key, 'x' ) WHERE client_key = %s AND window_key LIKE %s\", 'client_" + LID + "', 'h%' ) );")
+check("usage: the limit resets when the window rolls over", call(LT, "wp_list_posts", {"per_page": 1})[0] and usage_of(LID)["used"] == 1)
+wins = json.loads(wp("$t = strtotime( '2026-03-15 10:30:00 UTC' ); echo wp_json_encode( array( Open_MCP_Core::usage_window_keys( $t ), Open_MCP_Core::usage_window_reset( 'hour', $t ) - $t, Open_MCP_Core::usage_window_reset( 'day', $t ) - $t, gmdate( 'Y-m-d', Open_MCP_Core::usage_window_reset( 'month', $t ) + DAY_IN_SECONDS ) ) );"))
+check("usage: window keys and reset times are computed correctly", wins[0]["hour"].startswith("h2026031") and wins[0]["month"] == "m202603" and wins[1] in (1800, 3600 - 1800) and 0 < wins[2] <= 86400 and wins[3].startswith("2026-04-0"), wins)
+
+before = usage_of(LID)["used"]
+wp("Open_MCP_Core::instance()->execute_tool( 'wp_list_posts', array( 'per_page' => 1 ) );", user=ADMIN_USER)
+check("usage: wp-admin and WP-CLI calls are not counted", usage_of(LID)["used"] == before)
+wp("Open_MCP_Core::instance()->save_client( array( 'id' => '%s', 'name' => 't-limited', 'permission_mode' => 'read_only' ) );" % LID)
+u = usage_of(LID)
+check("usage: updating a client without limit fields keeps its limit", u["limit"] == 5 and u["period"] == "hour", u)
+for bad in (-1, 1000001, "lots"):
+    r = wp("$r = Open_MCP_Core::instance()->save_client( array( 'id' => '%s', 'name' => 't-limited', 'limit_calls' => %s ) ); echo is_wp_error( $r ) ? 'err' : 'ok';" % (LID, json.dumps(bad)))
+    check("usage: limit %r is rejected" % (bad,), r == "err", r)
+r = new_client("t-badperiod", limit_calls=2, limit_period="century")
+check("usage: an unknown period falls back to per day", r.get("limit_period") == "day", r)
+
+unl = new_client("t-unlimited")
+for _ in range(4):
+    call(unl["token"], "wp_list_posts", {"per_page": 1})
+u = usage_of(unl["id"])
+check("usage: clients without a limit are still counted", u["limit"] == 0 and u["day"] == 4 and u["hour"] == 4 and u["month"] == 4 and u["percent"] == 0, u)
+call(MASTER, "wp_list_posts", {"per_page": 1})
+summ = json.loads(wp("echo wp_json_encode( Open_MCP_Core::instance()->get_dashboard_summary() );"))
+names = [c["name"] for c in summ["clients"]]
+check("widget data: totals, clients and recent activity are present", summ["calls"]["day"] >= 5 and "t-limited" in names and "t-unlimited" in names and len(summ["recent"]) == 5 and summ["enabled"] is True, summ)
+check("widget data: no secrets", "token" not in json.dumps(summ).lower().replace("t-", ""), summ)
+
+st, body, _ = http("GET", BASE + "/wp-admin/index.php", jar=jar_u)
+check("widget: shown on the wp-admin Dashboard for administrators", st == 200 and "open_mcp_dashboard_widget" in body and "t-limited" in body and "omcp-w-track" in body and "widget.css" in body, st)
+check("widget: links to the plugin screen", "admin.php?page=open-mcp" in body)
+wp("$u = get_user_by( 'login', 'omcped' ); if ( ! $u ) { wp_insert_user( array( 'user_login' => 'omcped', 'user_email' => 'omcped@example.test', 'user_pass' => 'Ed1tor-pass-xyz', 'role' => 'editor' ) ); }")
+st, body, _ = http("GET", BASE + "/wp-admin/index.php", jar=login("omcped", "Ed1tor-pass-xyz"))
+check("widget: hidden from non-administrators", st == 200 and "open_mcp_dashboard_widget" not in body and "t-limited" not in body and "widget.css" not in body, st)
+st, body, _ = http("GET", BASE + "/wp-admin/admin.php?page=open-mcp", jar=jar_u)
+check("admin screen: has the usage limit fields", st == 200 and 'id="cli-limit"' in body and 'id="cli-period"' in body, st)
+
+wp("global $wpdb; $wpdb->query( \"UPDATE {$wpdb->prefix}open_mcp_usage SET updated_at = '2020-01-01 00:00:00' WHERE client_key = 'client_" + unl["id"] + "'\" ); Open_MCP_Core::instance()->daily_cleanup();")
+left = wp("global $wpdb; echo $wpdb->get_var( \"SELECT COUNT(*) FROM {$wpdb->prefix}open_mcp_usage WHERE client_key = 'client_" + unl["id"] + "'\" ) . '/' . $wpdb->get_var( \"SELECT COUNT(*) FROM {$wpdb->prefix}open_mcp_usage WHERE client_key = 'client_" + LID + "'\" );")
+check("usage: daily cleanup prunes old counters only", left.startswith("0/") and not left.endswith("/0"), left)
+wp("Open_MCP_Core::instance()->delete_client( '%s' );" % LID)
+check("usage: deleting a client deletes its counters", wp("global $wpdb; echo $wpdb->get_var( \"SELECT COUNT(*) FROM {$wpdb->prefix}open_mcp_usage WHERE client_key = 'client_" + LID + "'\" );") == "0")
+check("usage: a deleted client's token stops working", rpc(LT, {"jsonrpc": "2.0", "id": 1, "method": "ping"})[0] == 401)
+wp("require_once ABSPATH . 'wp-admin/includes/user.php'; $u = get_user_by( 'login', 'omcped' ); if ( $u ) { wp_delete_user( $u->ID ); }")
 
 # ---------------------------------------------------------------------------------------------------- AUDIT LOG
 ok, d, _ = call(FU, "users_create", {"username": "omcp_logtest", "email": "omcp_logtest@example.test", "password": "Very-Secret-Pw-123"})

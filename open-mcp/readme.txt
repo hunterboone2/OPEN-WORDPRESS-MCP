@@ -4,7 +4,7 @@ Tags: mcp, model-context-protocol, ai, oauth, elementor
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.4
+Stable tag: 2.5.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,6 +21,7 @@ Open MCP turns your WordPress site into a Model Context Protocol (MCP) server at
 * Web Editor approval queue: clients in Approval mode can only propose post and block edits; an administrator reviews a before/after diff and approves or rejects.
 * Undo history for post title, content, excerpt, and status changes made through MCP.
 * Workspaces and snapshots of posts, pages, Elementor layouts, and custom CSS, with one-click restore.
+* Usage limits: cap each client token at a number of tool calls per hour, day, or month, with a usage bar per client and a wp-admin Dashboard widget showing call volume, usage, pending approvals, and recent activity.
 * Audit log of every tool call (arguments are redacted and truncated), with automatic retention.
 * Playground in wp-admin for running any tool or raw JSON-RPC request.
 
@@ -75,6 +76,13 @@ Yes. Deleting the plugin from the Plugins screen drops the Open MCP tables and o
 4. Playground for running tools and JSON-RPC requests.
 
 == Changelog ==
+
+= 2.5.5 =
+* New: per-client usage limits. Give a client token a maximum number of tool calls per hour, day, or month under Models & Clients. Calls over the limit are refused with a message saying when the limit resets, and are recorded in the audit log as blocked. 0 means no limit.
+* New: usage bar for every client token (used, limit, time until reset), with Save Limit and Reset Usage buttons.
+* New: "Open MCP" widget on the wp-admin Dashboard for administrators: server status, calls this hour, today and this month, usage bars for the clients closest to their limit, pending approvals, and the latest tool calls.
+* Tool calls are now counted per connection in a new table (open_mcp_usage). Counters older than 40 days are pruned daily and removed on uninstall.
+* Limits apply to client tokens. The master token, OAuth apps, and Application Passwords are counted but not limited.
 
 = 2.5.4 =
 Tested against Elementor 4.4.3 on a live local site, and every remaining module was exercised with normal and hostile input.
@@ -141,6 +149,9 @@ Improvements
 * Added revslider_set_slider_mode.
 
 == Upgrade Notice ==
+
+= 2.5.5 =
+Adds per-client usage limits with a usage bar, and a wp-admin Dashboard widget. No action needed; existing clients stay unlimited.
 
 = 2.5.4 =
 Fixes Elementor edits not appearing on the live page, adds Elementor 4 layout support, and redacts credential-looking post meta.
