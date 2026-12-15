@@ -88,6 +88,8 @@ class Open_MCP_Core {
 		'open_mcp_oauth_static',
 		'open_mcp_oauth_clients',
 		'open_mcp_oauth_tokens',
+		'open_mcp_usage_limits',
+		'open_mcp_usage_backfilled',
 	);
 
 	/**
@@ -262,6 +264,7 @@ class Open_MCP_Core {
 
 		dbDelta( $sql_logs );
 		dbDelta( $sql_usage );
+		self::backfill_usage();
 		dbDelta( $sql_edits );
 		dbDelta( $sql_workspaces );
 		dbDelta( $sql_snapshots );
@@ -329,6 +332,53 @@ class Open_MCP_Core {
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', self::CRON_HOOK );
 		}
+	}
+
+	/**
+	 * One-time fill of the usage counters from the audit log, so usage made before 2.5.5 (or before an
+	 * upgrade) shows up straight away. Master-token sessions are merged into one "master" counter.
+	 * Windows that already have a counter are left alone, so nothing is counted twice.
+	 */
+	private static function backfill_usage() {
+		global $wpdb;
+		if ( get_option( 'open_mcp_usage_backfilled' ) ) {
+			return;
+		}
+		$usage = $wpdb->prefix . 'open_mcp_usage';
+		$logs  = $wpdb->prefix . 'open_mcp_logs';
+		$since = gmdate( 'Y-m-d H:i:s', strtotime( current_time( 'mysql' ) ) - 40 * DAY_IN_SECONDS );
+		$now   = current_time( 'mysql' );
+
+		// 2.5.5 counted each master-token user agent separately; merge them.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( "INSERT INTO %i (client_key, window_key, calls, updated_at) SELECT 'master', window_key, SUM(calls), MAX(updated_at) FROM %i WHERE client_key LIKE %s GROUP BY window_key ON DUPLICATE KEY UPDATE calls = calls + VALUES(calls)", $usage, $usage, $wpdb->esc_like( 'master_' ) . '%' ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE client_key LIKE %s', $usage, $wpdb->esc_like( 'master_' ) . '%' ) );
+
+		$formats = array(
+			'h' => '%Y%m%d%H',
+			'd' => '%Y%m%d',
+			'm' => '%Y%m',
+		);
+		foreach ( $formats as $prefix => $format ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->query(
+				$wpdb->prepare(
+					"INSERT IGNORE INTO %i (client_key, window_key, calls, updated_at)
+					SELECT IF(client LIKE %s, 'master', client) AS ck, CONCAT(%s, DATE_FORMAT(created_at, %s)) AS wk, COUNT(*), %s
+					FROM %i WHERE method = 'tools/call' AND status <> 'blocked' AND created_at >= %s AND client <> '' AND client NOT IN ('wp-admin', 'wp-session')
+					GROUP BY ck, wk",
+					$usage,
+					$wpdb->esc_like( 'master_' ) . '%',
+					$prefix,
+					$format,
+					$now,
+					$logs,
+					$since
+				)
+			);
+		}
+		update_option( 'open_mcp_usage_backfilled', 1, false );
 	}
 
 	/**
@@ -971,13 +1021,14 @@ class Open_MCP_Core {
 		}
 		global $wpdb;
 		$table   = $wpdb->prefix . 'open_mcp_usage';
-		$key     = substr( sanitize_key( (string) $this->active_connection_meta['key'] ), 0, 120 );
+		$key     = self::usage_key( (string) $this->active_connection_meta['key'] );
 		$windows = self::usage_window_keys();
 		$now     = current_time( 'mysql' );
-		$limit   = is_array( $this->active_client ) && isset( $this->active_client['limit_calls'] ) ? (int) $this->active_client['limit_calls'] : 0;
+		$rule    = $this->get_usage_limit( $key );
+		$limit   = $rule['limit'];
 
 		if ( $limit > 0 ) {
-			$period = isset( $this->active_client['limit_period'] ) && in_array( $this->active_client['limit_period'], self::USAGE_PERIODS, true ) ? $this->active_client['limit_period'] : 'day';
+			$period = $rule['period'];
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO %i (client_key, window_key, calls, updated_at) VALUES (%s, %s, 0, %s)', $table, $key, $windows[ $period ], $now ) );
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -992,7 +1043,7 @@ class Open_MCP_Core {
 					'open_mcp_usage_limit',
 					sprintf(
 						/* translators: 1: number of calls, 2: period (hour, day or month), 3: date and time the limit resets. */
-						__( 'Usage limit reached: this MCP client is allowed %1$d tool calls per %2$s. The limit resets at %3$s. An administrator can raise it under Open MCP → Models & Clients.', 'open-mcp' ),
+						__( 'Usage limit reached: this connection is allowed %1$d tool calls per %2$s. The limit resets at %3$s. An administrator can raise it under Open MCP → Models & Clients.', 'open-mcp' ),
 						$limit,
 						$labels[ $period ],
 						wp_date( 'Y-m-d H:i T', self::usage_window_reset( $period ) )
@@ -1041,21 +1092,70 @@ class Open_MCP_Core {
 	}
 
 	/**
-	 * Usage figures for one client, ready for a progress bar.
+	 * Key that usage is counted and limited under: one per client token, one per OAuth app, one for the master token.
 	 *
-	 * @param array $client Client record.
+	 * @param string $connection_key Connection key (client_x, oauth_x, master_<ua hash>).
+	 * @return string
+	 */
+	public static function usage_key( $connection_key ) {
+		$key = substr( sanitize_key( (string) $connection_key ), 0, 120 );
+		return 0 === strpos( $key, 'master' ) ? 'master' : $key;
+	}
+
+	/**
+	 * Limit for a usage key. Client-token limits live on the client; others in the open_mcp_usage_limits option.
+	 *
+	 * @param string $key Usage key.
+	 * @return array{limit:int,period:string}
+	 */
+	public function get_usage_limit( $key ) {
+		$rule = array();
+		if ( 0 === strpos( $key, 'client_' ) ) {
+			$clients = $this->get_clients();
+			$cid     = substr( $key, 7 );
+			$rule    = isset( $clients[ $cid ] ) ? $clients[ $cid ] : array();
+		} else {
+			$all  = get_option( 'open_mcp_usage_limits', array() );
+			$rule = is_array( $all ) && isset( $all[ $key ] ) && is_array( $all[ $key ] ) ? $all[ $key ] : array();
+		}
+		return array(
+			'limit'  => isset( $rule['limit_calls'] ) ? max( 0, (int) $rule['limit_calls'] ) : 0,
+			'period' => isset( $rule['limit_period'] ) && in_array( $rule['limit_period'], self::USAGE_PERIODS, true ) ? $rule['limit_period'] : 'day',
+		);
+	}
+
+	/**
+	 * Validate a limit and period from user input.
+	 *
+	 * @param mixed $limit  Calls (0 = no limit).
+	 * @param mixed $period hour|day|month.
+	 * @return array{0:int,1:string}|WP_Error
+	 */
+	private static function clean_limit( $limit, $period ) {
+		if ( ! is_numeric( $limit ) || (int) $limit < 0 || (int) $limit > self::MAX_USAGE_LIMIT || (float) (int) $limit !== (float) $limit ) {
+			/* translators: %d: highest allowed limit. */
+			return new WP_Error( 'invalid_limit', sprintf( __( 'The usage limit must be a whole number between 0 (no limit) and %d.', 'open-mcp' ), self::MAX_USAGE_LIMIT ) );
+		}
+		$period = sanitize_key( (string) $period );
+		return array( (int) $limit, in_array( $period, self::USAGE_PERIODS, true ) ? $period : 'day' );
+	}
+
+	/**
+	 * Usage figures for one usage key, ready for a progress bar.
+	 *
+	 * @param string $key Usage key.
 	 * @return array
 	 */
-	public function client_usage_summary( $client ) {
+	public function usage_summary( $key ) {
 		$usage  = $this->get_current_usage();
-		$ckey   = 'client_' . ( isset( $client['id'] ) ? (string) $client['id'] : '' );
-		$counts = isset( $usage[ $ckey ] ) ? $usage[ $ckey ] : array(
+		$counts = isset( $usage[ $key ] ) ? $usage[ $key ] : array(
 			'hour'  => 0,
 			'day'   => 0,
 			'month' => 0,
 		);
-		$limit  = isset( $client['limit_calls'] ) ? max( 0, (int) $client['limit_calls'] ) : 0;
-		$period = isset( $client['limit_period'] ) && in_array( $client['limit_period'], self::USAGE_PERIODS, true ) ? $client['limit_period'] : 'day';
+		$rule   = $this->get_usage_limit( $key );
+		$limit  = $rule['limit'];
+		$period = $rule['period'];
 		$used   = $counts[ $period ];
 		$reset  = self::usage_window_reset( $period );
 		return array(
@@ -1070,6 +1170,114 @@ class Open_MCP_Core {
 			'day'       => $counts['day'],
 			'month'     => $counts['month'],
 		);
+	}
+
+	/**
+	 * Usage figures for one client token.
+	 *
+	 * @param array $client Client record.
+	 * @return array
+	 */
+	public function client_usage_summary( $client ) {
+		return $this->usage_summary( 'client_' . ( isset( $client['id'] ) ? (string) $client['id'] : '' ) );
+	}
+
+	/**
+	 * Every connection that usage can be shown and limited for: the master token, each enabled client
+	 * token, and each OAuth app that has signed in or still holds a valid grant.
+	 *
+	 * @return array<int, array{key:string,name:string,kind:string,usage:array}>
+	 */
+	public function get_usage_rows() {
+		$rows     = array();
+		$settings = $this->get_settings();
+		if ( ! empty( $settings['bearer_token_hash'] ) ) {
+			$rows['master'] = array(
+				'key'  => 'master',
+				'name' => __( 'Master token', 'open-mcp' ),
+				'kind' => 'master',
+			);
+		}
+		foreach ( $this->get_clients() as $cid => $client ) {
+			if ( empty( $client['enabled'] ) ) {
+				continue;
+			}
+			$rows[ 'client_' . $cid ] = array(
+				'key'  => 'client_' . $cid,
+				'name' => (string) $client['name'],
+				'kind' => 'client',
+			);
+		}
+		foreach ( $this->get_active_connections() as $conn ) {
+			$ckey = (string) $conn['key'];
+			if ( 0 === strpos( $ckey, 'oauth_' ) && ! isset( $rows[ $ckey ] ) ) {
+				$rows[ $ckey ] = array(
+					'key'  => $ckey,
+					'name' => (string) $conn['name'],
+					'kind' => 'oauth',
+				);
+			}
+		}
+		foreach ( $rows as $key => $row ) {
+			$rows[ $key ]['usage'] = $this->usage_summary( $key );
+		}
+		return array_values( $rows );
+	}
+
+	/**
+	 * Set the usage limit of one connection.
+	 *
+	 * @param string $key    Usage key from get_usage_rows().
+	 * @param mixed  $limit  Calls (0 = no limit).
+	 * @param mixed  $period hour|day|month.
+	 * @return true|WP_Error
+	 */
+	public function set_usage_limit( $key, $limit, $period ) {
+		$key   = self::usage_key( $key );
+		$clean = self::clean_limit( $limit, $period );
+		if ( is_wp_error( $clean ) ) {
+			return $clean;
+		}
+		if ( ! in_array( $key, wp_list_pluck( $this->get_usage_rows(), 'key' ), true ) ) {
+			return new WP_Error( 'not_found', __( 'Connection not found.', 'open-mcp' ) );
+		}
+		if ( 0 === strpos( $key, 'client_' ) ) {
+			$clients = $this->get_clients();
+			$cid     = substr( $key, 7 );
+
+			$clients[ $cid ]['limit_calls']  = $clean[0];
+			$clients[ $cid ]['limit_period'] = $clean[1];
+			update_option( 'open_mcp_clients', $clients, false );
+		} else {
+			$all = get_option( 'open_mcp_usage_limits', array() );
+			$all = is_array( $all ) ? $all : array();
+			if ( 0 === $clean[0] ) {
+				unset( $all[ $key ] );
+			} else {
+				$all[ $key ] = array(
+					'limit_calls'  => $clean[0],
+					'limit_period' => $clean[1],
+				);
+			}
+			update_option( 'open_mcp_usage_limits', $all, false );
+		}
+		$this->usage_cache = null;
+		return true;
+	}
+
+	/**
+	 * Clear one connection's usage counters so it can make calls again before its window resets.
+	 *
+	 * @param string $key Usage key from get_usage_rows().
+	 * @return true|WP_Error
+	 */
+	public function reset_usage( $key ) {
+		$key = self::usage_key( $key );
+		if ( ! in_array( $key, wp_list_pluck( $this->get_usage_rows(), 'key' ), true ) ) {
+			return new WP_Error( 'not_found', __( 'Connection not found.', 'open-mcp' ) );
+		}
+		$this->delete_usage( $key );
+		return true;
 	}
 
 	/**
@@ -1119,17 +1327,8 @@ class Open_MCP_Core {
 			}
 		}
 
-		$clients = array();
-		foreach ( $this->get_clients() as $client ) {
-			if ( empty( $client['enabled'] ) ) {
-				continue;
-			}
-			$clients[] = array(
-				'name'  => (string) $client['name'],
-				'usage' => $this->client_usage_summary( $client ),
-			);
-		}
-		// Clients closest to their limit first, then the busiest unlimited ones.
+		$clients = $this->get_usage_rows();
+		// Connections closest to their limit first, then the busiest unlimited ones.
 		usort(
 			$clients,
 			function ( $a, $b ) {
@@ -1156,7 +1355,7 @@ class Open_MCP_Core {
 			$recent[] = array(
 				'tool'   => (string) $row['tool_name'],
 				'status' => (string) $row['status'],
-				'client' => isset( $names[ $ckey ] ) ? $names[ $ckey ] : $ckey,
+				'client' => '' === $ckey ? __( 'unknown client', 'open-mcp' ) : ( isset( $names[ $ckey ] ) ? $names[ $ckey ] : $ckey ),
 				'time'   => (string) $row['created_at'],
 			);
 		}
@@ -1658,17 +1857,14 @@ class Open_MCP_Core {
 		}
 
 		// Usage limit: 0 means unlimited. Fields left out of an update keep their saved value.
-		$limit = isset( $existing['limit_calls'] ) ? (int) $existing['limit_calls'] : 0;
-		if ( isset( $data['limit_calls'] ) ) {
-			if ( ! is_numeric( $data['limit_calls'] ) || (int) $data['limit_calls'] < 0 || (int) $data['limit_calls'] > self::MAX_USAGE_LIMIT ) {
-				/* translators: %d: highest allowed limit. */
-				return new WP_Error( 'invalid_client', sprintf( __( 'The usage limit must be a whole number between 0 (no limit) and %d.', 'open-mcp' ), self::MAX_USAGE_LIMIT ) );
-			}
-			$limit = (int) $data['limit_calls'];
-		}
+		$limit  = isset( $existing['limit_calls'] ) ? (int) $existing['limit_calls'] : 0;
 		$period = isset( $existing['limit_period'] ) ? (string) $existing['limit_period'] : 'day';
-		if ( isset( $data['limit_period'] ) ) {
-			$period = sanitize_key( (string) $data['limit_period'] );
+		if ( isset( $data['limit_calls'] ) || isset( $data['limit_period'] ) ) {
+			$clean = self::clean_limit( isset( $data['limit_calls'] ) ? $data['limit_calls'] : $limit, isset( $data['limit_period'] ) ? $data['limit_period'] : $period );
+			if ( is_wp_error( $clean ) ) {
+				return new WP_Error( 'invalid_client', $clean->get_error_message() );
+			}
+			list( $limit, $period ) = $clean;
 		}
 		if ( ! in_array( $period, self::USAGE_PERIODS, true ) ) {
 			$period = 'day';

@@ -31,6 +31,8 @@ function open_mcp_uninstall_site() {
 		'open_mcp_oauth_static',
 		'open_mcp_oauth_clients',
 		'open_mcp_oauth_tokens',
+		'open_mcp_usage_limits',
+		'open_mcp_usage_backfilled',
 	);
 	foreach ( $options as $option ) {
 		delete_option( $option );

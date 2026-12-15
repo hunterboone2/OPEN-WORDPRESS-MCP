@@ -985,7 +985,7 @@ call(MASTER, "wp_list_posts", {"per_page": 1})
 summ = json.loads(wp("echo wp_json_encode( Open_MCP_Core::instance()->get_dashboard_summary() );"))
 names = [c["name"] for c in summ["clients"]]
 check("widget data: totals, clients and recent activity are present", summ["calls"]["day"] >= 5 and "t-limited" in names and "t-unlimited" in names and len(summ["recent"]) == 5 and summ["enabled"] is True, summ)
-check("widget data: no secrets", "token" not in json.dumps(summ).lower().replace("t-", ""), summ)
+check("widget data: no secrets", not any(t in json.dumps(summ) for t in (MASTER, FU, RO, AP, LT)) and "token_hash" not in json.dumps(summ), summ)
 
 st, body, _ = http("GET", BASE + "/wp-admin/index.php", jar=jar_u)
 check("widget: shown on the wp-admin Dashboard for administrators", st == 200 and "open_mcp_dashboard_widget" in body and "t-limited" in body and "omcp-w-track" in body and "widget.css" in body, st)
@@ -1003,6 +1003,78 @@ wp("Open_MCP_Core::instance()->delete_client( '%s' );" % LID)
 check("usage: deleting a client deletes its counters", wp("global $wpdb; echo $wpdb->get_var( \"SELECT COUNT(*) FROM {$wpdb->prefix}open_mcp_usage WHERE client_key = 'client_" + LID + "'\" );") == "0")
 check("usage: a deleted client's token stops working", rpc(LT, {"jsonrpc": "2.0", "id": 1, "method": "ping"})[0] == 401)
 wp("require_once ABSPATH . 'wp-admin/includes/user.php'; $u = get_user_by( 'login', 'omcped' ); if ( $u ) { wp_delete_user( $u->ID ); }")
+
+# ---------------------------------------------------------------------------------------------------- USAGE: ALL CONNECTIONS
+def usage_rows():
+    st, body, _ = http("GET", API + "/admin/usage", headers={"X-WP-Nonce": NONCE_U}, jar=jar_u)
+    return {r["key"]: r for r in json.loads(body)["usage"]} if st == 200 else {}
+
+
+def set_limit(key, limit, period="hour"):
+    return http("POST", API + "/admin/usage/limit", {"key": key, "limit_calls": limit, "limit_period": period}, {"X-WP-Nonce": NONCE_U}, jar=jar_u)
+
+
+wp("global $wpdb; $wpdb->query( \"DELETE FROM {$wpdb->prefix}open_mcp_usage WHERE client_key = 'master'\" ); delete_option( 'open_mcp_usage_limits' );")
+call(MASTER, "wp_list_posts", {"per_page": 1})
+http("POST", API + "/rpc", {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "wp_list_posts", "arguments": {"per_page": 1}}}, {"Authorization": "Bearer " + MASTER, "User-Agent": "OtherAgent/1.0"})
+rows = usage_rows()
+check("usage rows: the master token is listed and counted across user agents", "master" in rows and rows["master"]["kind"] == "master" and rows["master"]["usage"]["day"] == 2, rows.get("master"))
+check("usage rows: client tokens are listed", any(r["kind"] == "client" for r in rows.values()))
+st, body, _ = set_limit("master", 3)
+check("usage: a limit can be set on the master token", st == 200 and usage_rows()["master"]["usage"]["limit"] == 3, body[:200])
+ok1 = call(MASTER, "wp_list_posts", {"per_page": 1})[0]
+ok2, d, _ = call(MASTER, "wp_list_posts", {"per_page": 1})
+check("usage: the master token limit is enforced", ok1 and not ok2 and "Usage limit reached" in str(d), d)
+st, _, _ = http("POST", API + "/admin/usage/reset", {"key": "master"}, {"X-WP-Nonce": NONCE_U}, jar=jar_u)
+check("usage: master usage can be reset", st == 200 and usage_rows()["master"]["usage"]["used"] == 0 and call(MASTER, "wp_list_posts", {"per_page": 1})[0])
+set_limit("master", 0)
+check("usage: limit 0 removes the master limit", usage_rows()["master"]["usage"]["limit"] == 0 and wp("echo wp_json_encode( get_option( 'open_mcp_usage_limits', array() ) );") in ("[]", "{}"))
+check("usage: unknown connections are refused", set_limit("oauth_nope", 5)[0] == 404 and set_limit("client_nope", 5)[0] == 404)
+check("usage: invalid limits are refused", set_limit("master", -2)[0] == 400 and set_limit("master", "abc")[0] == 400 and set_limit("master", 2.5)[0] == 400)
+check("usage: limit routes need a login", http("POST", API + "/admin/usage/limit", {"key": "master", "limit_calls": 1})[0] in (401, 403) and http("POST", API + "/admin/usage/limit", {"key": "master", "limit_calls": 1}, {"Authorization": "Bearer " + MASTER})[0] in (401, 403))
+
+try:
+    v2, c2 = pkce()
+    code, _, _ = get_code(jar_u, PUB, RED, c2)
+    st, otok = token_req(grant_type="authorization_code", client_id=PUB, code=code, redirect_uri=RED, code_verifier=v2)
+    OAT = otok.get("access_token", "")
+except Exception as e:  # noqa: BLE001
+    OAT, otok = "", str(e)
+check("usage oauth: got an OAuth access token", OAT.startswith("omcp_at_"), otok)
+if OAT:
+    okey = "oauth_" + re.sub(r"[^a-z0-9_\-]", "", PUB.lower())
+    call(OAT, "wp_list_posts", {"per_page": 1})
+    rows = usage_rows()
+    check("usage oauth: OAuth apps are listed and counted", okey in rows and rows[okey]["kind"] == "oauth" and rows[okey]["usage"]["day"] >= 1, list(rows))
+    used = rows.get(okey, {}).get("usage", {}).get("day", 0)
+    set_limit(okey, used + 1, "day")
+    ok1 = call(OAT, "wp_list_posts", {"per_page": 1})[0]
+    ok2, d, _ = call(OAT, "wp_list_posts", {"per_page": 1})
+    check("usage oauth: OAuth app limits are enforced", ok1 and not ok2 and "Usage limit reached" in str(d), d)
+    set_limit(okey, 0)
+    check("usage oauth: removing the limit lets it call again", call(OAT, "wp_list_posts", {"per_page": 1})[0])
+st, body, _ = http("GET", BASE + "/wp-admin/index.php", jar=jar_u)
+check("widget: lists the master token and OAuth apps", "Master token" in body and "OAuth app" in body and "Usage by connection" in body, st)
+st, body, _ = http("GET", BASE + "/wp-admin/admin.php?page=open-mcp", jar=jar_u)
+check("admin screen: has the Usage & Limits card", 'id="omcp-usage-list"' in body)
+
+# Backfill from the audit log runs once on upgrade.
+BF = "client_bf" + secrets.token_hex(4)
+bf = wp("""global $wpdb; $u = $wpdb->prefix . 'open_mcp_usage'; $l = $wpdb->prefix . 'open_mcp_logs';
+$wpdb->query( "TRUNCATE $u" ); delete_option( 'open_mcp_usage_backfilled' );
+$now = current_time( 'mysql' );
+foreach ( array( 'CLIENTBF', 'CLIENTBF', 'master_abc', 'master_def', '', 'wp-admin' ) as $c ) { $wpdb->insert( $l, array( 'tool_name' => 'x', 'method' => 'tools/call', 'status' => 'ok', 'client' => $c, 'created_at' => $now ) ); }
+$wpdb->insert( $l, array( 'tool_name' => 'x', 'method' => 'tools/call', 'status' => 'blocked', 'client' => 'CLIENTBF', 'created_at' => $now ) );
+$wpdb->insert( $u, array( 'client_key' => 'master_old', 'window_key' => 'm190001', 'calls' => 4, 'updated_at' => $now ) );
+update_option( 'open_mcp_db_version', '0' ); Open_MCP_Core::install_site(); $w = Open_MCP_Core::usage_window_keys();
+echo wp_json_encode( array( $wpdb->get_results( $wpdb->prepare( "SELECT client_key, window_key, calls FROM $u WHERE window_key IN (%s,%s,%s) OR window_key = 'm190001' ORDER BY client_key, window_key", $w['hour'], $w['day'], $w['month'] ), ARRAY_A ), get_option( 'open_mcp_usage_backfilled' ) ) );""".replace("CLIENTBF", BF))
+bfj = json.loads(bf)
+got = {(r["client_key"], r["window_key"][0]): int(r["calls"]) for r in bfj[0]}
+check("backfill: audit-log calls fill this hour, day and month", got.get((BF, "h")) == 2 and got.get((BF, "d")) == 2 and got.get((BF, "m")) == 2, got)
+check("backfill: master sessions merge, blocked and unknown calls are skipped", got.get(("master", "d"), 0) >= 2 and ("", "d") not in got and ("wp-admin", "d") not in got and not any(k.startswith("master_") for k, _ in got), got)
+check("backfill: old per-agent master counters are merged", any(r["client_key"] == "master" and r["window_key"] == "m190001" and int(r["calls"]) == 4 for r in bfj[0]) and bfj[1], bfj)
+again = wp("global $wpdb; update_option( 'open_mcp_db_version', '0' ); Open_MCP_Core::install_site(); $w = Open_MCP_Core::usage_window_keys(); echo $wpdb->get_var( $wpdb->prepare( \"SELECT calls FROM {$wpdb->prefix}open_mcp_usage WHERE client_key = '" + BF + "' AND window_key = %s\", $w['day'] ) );")
+check("backfill: runs only once", again == "2", again)
 
 # ---------------------------------------------------------------------------------------------------- AUDIT LOG
 ok, d, _ = call(FU, "users_create", {"username": "omcp_logtest", "email": "omcp_logtest@example.test", "password": "Very-Secret-Pw-123"})

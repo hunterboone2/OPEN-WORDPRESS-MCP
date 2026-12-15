@@ -149,6 +149,36 @@ class Open_MCP_Rest {
 
 		register_rest_route(
 			$ns,
+			'/admin/usage',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( $this, 'get_usage' ),
+				'permission_callback' => array( $this, 'check_admin' ),
+			)
+		);
+
+		register_rest_route(
+			$ns,
+			'/admin/usage/limit',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'set_usage_limit' ),
+				'permission_callback' => array( $this, 'check_admin' ),
+			)
+		);
+
+		register_rest_route(
+			$ns,
+			'/admin/usage/reset',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( $this, 'reset_usage' ),
+				'permission_callback' => array( $this, 'check_admin' ),
+			)
+		);
+
+		register_rest_route(
+			$ns,
 			'/admin/clients/(?P<id>[a-zA-Z0-9_-]+)/reset-usage',
 			array(
 				'methods'             => 'POST',
@@ -316,6 +346,7 @@ class Open_MCP_Rest {
 				'modules'     => array_values( $this->core->get_modules() ),
 				'tools'       => $tools_out,
 				'clients'     => $this->core->get_clients_for_ui(),
+				'usage'       => $this->core->get_usage_rows(),
 				'connections' => $this->core->get_active_connections(),
 				'models'      => array_values( $this->core->get_models( true ) ),
 				'oauth'       => $this->core->oauth ? $this->core->oauth->ensure_static_credentials() : array(),
@@ -505,6 +536,70 @@ class Open_MCP_Rest {
 			array(
 				'ok'      => true,
 				'client'  => $client,
+				'clients' => $this->core->get_clients_for_ui(),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Usage and limits for every connection.
+	 *
+	 * @return WP_REST_Response
+	 */
+	public function get_usage() {
+		return new WP_REST_Response( array( 'usage' => $this->core->get_usage_rows() ), 200 );
+	}
+
+	/**
+	 * Set one connection's usage limit.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function set_usage_limit( WP_REST_Request $request ) {
+		$body = $request->get_json_params();
+		$body = is_array( $body ) ? $body : array();
+		$res  = $this->core->set_usage_limit(
+			isset( $body['key'] ) ? (string) $body['key'] : '',
+			isset( $body['limit_calls'] ) ? $body['limit_calls'] : 0,
+			isset( $body['limit_period'] ) ? (string) $body['limit_period'] : 'day'
+		);
+		return $this->usage_response( $res );
+	}
+
+	/**
+	 * Clear one connection's usage counters.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response
+	 */
+	public function reset_usage( WP_REST_Request $request ) {
+		$body = $request->get_json_params();
+		$res  = $this->core->reset_usage( is_array( $body ) && isset( $body['key'] ) ? (string) $body['key'] : '' );
+		return $this->usage_response( $res );
+	}
+
+	/**
+	 * Shared reply for the usage routes.
+	 *
+	 * @param true|WP_Error $res Result.
+	 * @return WP_REST_Response
+	 */
+	private function usage_response( $res ) {
+		if ( is_wp_error( $res ) ) {
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $res->get_error_message(),
+				),
+				'not_found' === $res->get_error_code() ? 404 : 400
+			);
+		}
+		return new WP_REST_Response(
+			array(
+				'ok'      => true,
+				'usage'   => $this->core->get_usage_rows(),
 				'clients' => $this->core->get_clients_for_ui(),
 			),
 			200

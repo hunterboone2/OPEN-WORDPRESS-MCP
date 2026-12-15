@@ -81,6 +81,7 @@
 				if (target) target.classList.add('active');
 
 				if (btn.dataset.tab === 'clients') {
+					renderUsage();
 					renderConnections();
 					renderClients();
 					renderModels();
@@ -263,7 +264,87 @@
 				</div>`;
 	}
 
+	const kindLabel = { master: __('Master token', 'open-mcp'), client: __('Client token', 'open-mcp'), oauth: __('OAuth app', 'open-mcp') };
+	let usageTimer = null;
+
+	function scheduleUsageRefresh() {
+		clearTimeout(usageTimer);
+		usageTimer = setTimeout(async () => {
+			const res = await api('/admin/usage');
+			if (res && Array.isArray(res.usage)) {
+				state.usage = res.usage;
+				renderUsage();
+			}
+		}, 300);
+	}
+
+	function renderUsage() {
+		const list = document.getElementById('omcp-usage-list');
+		if (!list) return;
+		const rows = state.usage || [];
+		if (!rows.length) {
+			list.innerHTML = '<p class="description">' + esc(__('Nothing connected yet. Once an AI client signs in or uses a token, its usage appears here.', 'open-mcp')) + '</p>';
+			return;
+		}
+		const periodLabel = { hour: __('per hour', 'open-mcp'), day: __('per day', 'open-mcp'), month: __('per month', 'open-mcp') };
+		list.innerHTML = rows
+			.map((r) => {
+				const u = r.usage || {};
+				return `
+			<div class="omcp-list-card">
+				<div class="omcp-row-between">
+					<div><strong>${esc(r.name)}</strong>${r.kind === 'master' ? '' : ` <span class="omcp-tag omcp-tag-gray">${esc(kindLabel[r.kind] || r.kind)}</span>`}</div>
+				</div>
+				${usageBar(r)}
+				<div class="omcp-input-row omcp-limit-row">
+					<label class="omcp-limit-label" for="ulim-${esc(r.key)}">${esc(__('Usage limit', 'open-mcp'))}</label>
+					<input type="number" id="ulim-${esc(r.key)}" class="omcp-input omcp-u-limit" min="0" max="1000000" step="1" value="${Number(u.limit) || 0}" />
+					<select class="omcp-input omcp-u-period" aria-label="${esc(__('Limit period', 'open-mcp'))}">
+						${['hour', 'day', 'month'].map((p) => `<option value="${p}"${u.period === p ? ' selected' : ''}>${esc(periodLabel[p])}</option>`).join('')}
+					</select>
+					<button class="button omcp-u-save" data-key="${esc(r.key)}">${esc(__('Save Limit', 'open-mcp'))}</button>
+					<button class="button omcp-u-reset" data-key="${esc(r.key)}">${esc(__('Reset Usage', 'open-mcp'))}</button>
+				</div>
+			</div>`;
+			})
+			.join('');
+
+		list.querySelectorAll('.omcp-u-save').forEach((btn) => {
+			btn.addEventListener('click', async () => {
+				const row = btn.closest('.omcp-limit-row');
+				const limit = parseInt(row.querySelector('.omcp-u-limit').value, 10);
+				if (!Number.isInteger(limit) || limit < 0) return toast(__('Enter a whole number, or 0 for no limit.', 'open-mcp'));
+				const res = await api('/admin/usage/limit', 'POST', { key: btn.dataset.key, limit_calls: limit, limit_period: row.querySelector('.omcp-u-period').value });
+				if (res.ok) {
+					state.usage = res.usage;
+					state.clients = res.clients;
+					renderUsage();
+					renderClients();
+					toast(limit > 0 ? __('Usage limit saved.', 'open-mcp') : __('Usage limit removed.', 'open-mcp'));
+				} else {
+					toast(res.error || __('The limit could not be saved.', 'open-mcp'));
+				}
+			});
+		});
+		list.querySelectorAll('.omcp-u-reset').forEach((btn) => {
+			btn.addEventListener('click', async () => {
+				if (!confirm(__('Reset the usage counters for this connection? It can make calls again right away.', 'open-mcp'))) return;
+				const res = await api('/admin/usage/reset', 'POST', { key: btn.dataset.key });
+				if (res.ok) {
+					state.usage = res.usage;
+					state.clients = res.clients;
+					renderUsage();
+					renderClients();
+					toast(__('Usage reset.', 'open-mcp'));
+				} else {
+					toast(res.error || __('Usage could not be reset.', 'open-mcp'));
+				}
+			});
+		});
+	}
+
 	function renderClients() {
+		scheduleUsageRefresh();
 		const list = document.getElementById('omcp-clients-list');
 		const clients = state.clients || [];
 		if (!clients.length) {
@@ -687,6 +768,7 @@
 		state = await api('/admin/state');
 		renderDashboard();
 		renderConnections();
+		renderUsage();
 		renderClients();
 		renderModels();
 		renderModules();
@@ -697,6 +779,7 @@
 		const wanted = document.querySelector('.omcp-tab[data-tab="' + window.location.hash.replace(/[^a-z]/g, '') + '"]');
 		if (wanted) wanted.click();
 
+		document.getElementById('omcp-refresh-usage').addEventListener('click', scheduleUsageRefresh);
 		document.getElementById('omcp-copy-endpoint').addEventListener('click', () => {
 			navigator.clipboard.writeText(document.getElementById('omcp-endpoint').value);
 			toast(__('Endpoint URL copied.', 'open-mcp'));

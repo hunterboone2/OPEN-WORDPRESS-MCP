@@ -35,7 +35,12 @@ class Open_MCP_Admin {
 	 * @param string $label Client name.
 	 * @param array  $usage Usage summary from Open_MCP_Core::client_usage_summary().
 	 */
-	private function render_usage_bar( $label, $usage ) {
+	private function render_usage_bar( $label, $usage, $kind = 'client' ) {
+		$kinds   = array(
+			'master' => '',
+			'client' => __( 'client token', 'open-mcp' ),
+			'oauth'  => __( 'OAuth app', 'open-mcp' ),
+		);
 		$periods = array(
 			'hour'  => __( 'this hour', 'open-mcp' ),
 			'day'   => __( 'today', 'open-mcp' ),
@@ -43,13 +48,13 @@ class Open_MCP_Admin {
 		);
 		$level   = $usage['percent'] >= 90 ? 'high' : ( $usage['percent'] >= 75 ? 'mid' : 'low' );
 		echo '<div class="omcp-w-usage">';
-		echo '<div class="omcp-w-usage-head"><strong>' . esc_html( $label ) . '</strong><span>';
+		echo '<div class="omcp-w-usage-head"><span><strong>' . esc_html( $label ) . '</strong> <span class="omcp-w-kind">' . esc_html( isset( $kinds[ $kind ] ) ? $kinds[ $kind ] : '' ) . '</span></span><span>';
 		if ( $usage['limit'] > 0 ) {
 			/* translators: 1: calls used, 2: call limit, 3: period, for example "today". */
 			echo esc_html( sprintf( __( '%1$s / %2$s calls %3$s', 'open-mcp' ), number_format_i18n( $usage['used'] ), number_format_i18n( $usage['limit'] ), $periods[ $usage['period'] ] ) );
 		} else {
 			/* translators: %s: number of calls. */
-			echo esc_html( sprintf( __( '%s calls today, no limit', 'open-mcp' ), number_format_i18n( $usage['day'] ) ) );
+			echo esc_html( sprintf( __( '%1$s today · %2$s this month', 'open-mcp' ), number_format_i18n( $usage['day'] ), number_format_i18n( $usage['month'] ) ) );
 		}
 		echo '</span></div>';
 		if ( $usage['limit'] > 0 ) {
@@ -68,6 +73,8 @@ class Open_MCP_Admin {
 				echo esc_html( sprintf( __( 'Resets in %s', 'open-mcp' ), $usage['resets_in'] ) );
 			}
 			echo '</div>';
+		} else {
+			echo '<div class="omcp-w-usage-foot">' . esc_html__( 'No limit.', 'open-mcp' ) . ' <a href="' . esc_url( admin_url( 'admin.php?page=open-mcp#clients' ) ) . '">' . esc_html__( 'Set one', 'open-mcp' ) . '</a></div>';
 		}
 		echo '</div>';
 	}
@@ -117,15 +124,15 @@ class Open_MCP_Admin {
 			echo ' <a href="' . esc_url( $url . '#editor' ) . '">' . esc_html__( 'Review', 'open-mcp' ) . '</a></p>';
 		}
 
-		echo '<h3>' . esc_html__( 'Client usage', 'open-mcp' ) . '</h3>';
+		echo '<h3>' . esc_html__( 'Usage by connection', 'open-mcp' ) . '</h3>';
 		if ( empty( $data['clients'] ) ) {
-			echo '<p class="description">' . esc_html__( 'No client tokens yet. Create one under Models & Clients to set a usage limit.', 'open-mcp' ) . '</p>';
+			echo '<p class="description">' . esc_html__( 'Nothing connected yet. Once an AI client signs in or uses a token, its usage appears here.', 'open-mcp' ) . '</p>';
 		} else {
 			foreach ( array_slice( $data['clients'], 0, 5 ) as $client ) {
-				$this->render_usage_bar( $client['name'], $client['usage'] );
+				$this->render_usage_bar( $client['name'], $client['usage'], $client['kind'] );
 			}
 			if ( count( $data['clients'] ) > 5 ) {
-				/* translators: %s: number of clients not shown. */
+				/* translators: %s: number of connections not shown. */
 				echo '<p class="description">' . esc_html( sprintf( __( 'And %s more.', 'open-mcp' ), number_format_i18n( count( $data['clients'] ) - 5 ) ) ) . '</p>';
 			}
 		}
@@ -347,6 +354,16 @@ class Open_MCP_Admin {
 
 			<!-- TAB 2: MODELS & CLIENTS -->
 			<section class="omcp-panel" id="tab-clients">
+				<div class="omcp-card" id="omcp-usage-card" style="margin-bottom:16px;">
+					<div class="omcp-row-between">
+						<div>
+							<h2 style="margin-bottom:4px;"><?php esc_html_e( 'Usage & Limits', 'open-mcp' ); ?></h2>
+							<p class="description" style="margin:0;"><?php esc_html_e( 'Tool calls made by each connection: the master token, every client token, and every OAuth app (such as Claude or Gemini). Set a limit to cap calls per hour, day, or month; calls over the limit are refused until it resets. 0 means no limit.', 'open-mcp' ); ?></p>
+						</div>
+						<button class="button" id="omcp-refresh-usage"><?php esc_html_e( 'Refresh', 'open-mcp' ); ?></button>
+					</div>
+					<div id="omcp-usage-list" class="omcp-list"></div>
+				</div>
 				<div class="omcp-grid-2">
 					<!-- LEFT: CONNECTED MCP CLIENTS -->
 					<div class="omcp-card">

@@ -21,7 +21,7 @@ Open MCP turns your WordPress site into a Model Context Protocol (MCP) server at
 * Web Editor approval queue: clients in Approval mode can only propose post and block edits; an administrator reviews a before/after diff and approves or rejects.
 * Undo history for post title, content, excerpt, and status changes made through MCP.
 * Workspaces and snapshots of posts, pages, Elementor layouts, and custom CSS, with one-click restore.
-* Usage limits: cap each client token at a number of tool calls per hour, day, or month, with a usage bar per client and a wp-admin Dashboard widget showing call volume, usage, pending approvals, and recent activity.
+* Usage limits: see how many tool calls each connection (the master token, each client token, each OAuth app) makes, and cap any of them at a number of calls per hour, day, or month. Usage bars appear under Models & Clients and in a wp-admin Dashboard widget that also shows pending approvals and recent activity.
 * Audit log of every tool call (arguments are redacted and truncated), with automatic retention.
 * Playground in wp-admin for running any tool or raw JSON-RPC request.
 
@@ -74,7 +74,7 @@ The endpoint presets in that form point to these services:
 
 == Privacy ==
 
-Open MCP stores, in your own database: an audit log of tool calls (tool name, client, redacted and truncated arguments, and a result summary), a list of connected clients (name, user agent, last IP address, call count, first and last seen), per-client call counters, pending and past Web Editor edits, workspace snapshots, and OAuth client registrations. Audit log entries are deleted automatically after the log retention period (30 days by default), and call counters after 40 days. Deleting the plugin removes all of this data.
+Open MCP stores, in your own database: an audit log of tool calls (tool name, client, redacted and truncated arguments, and a result summary), a list of connected clients (name, user agent, last IP address, call count, first and last seen), per-connection call counters and usage limits, pending and past Web Editor edits, workspace snapshots, and OAuth client registrations. Audit log entries are deleted automatically after the log retention period (30 days by default), and call counters after 40 days. Deleting the plugin removes all of this data.
 
 == Frequently Asked Questions ==
 
@@ -115,6 +115,8 @@ WordPress.org Plugin Directory readiness.
 * db_query_select now runs inside a READ ONLY transaction on MySQL and MariaDB and is rolled back afterwards, so the database refuses writes made through stored functions, which the keyword checks could not see. The readme describes the advanced tools and their limits.
 * The Open MCP Dashboard widget now appears at the top of the wp-admin Dashboard instead of under the other widgets. A position you set by dragging it is kept. You can still hide it under Screen Options.
 * Removed the hidden languages/.gitkeep file and the Domain Path header. Translations come from translate.wordpress.org.
+* Usage and limits now cover every connection, not just client tokens: the master token and each OAuth app (such as Claude or Gemini) are listed with their own usage bar and can be given a limit. New Usage & Limits section at the top of Models & Clients; the Dashboard widget lists every connection, with a link to set a limit where there is none.
+* On upgrade, this month's usage is filled in once from the audit log, so the counters don't start at zero.
 * Plugin Check (2.2.0) reports no errors.
 
 = 2.5.5 =
