@@ -113,6 +113,7 @@ WordPress.org Plugin Directory readiness.
 * Readme: new External services section describing the model Test button (the only outbound request) and linking each preset provider's terms and privacy policy, and a Privacy section listing what the plugin stores.
 * The widgets_list_sidebars tool no longer calls wp_get_sidebars_widgets(), which core marks as private; it reads the sidebars_widgets option instead. Output is unchanged.
 * db_query_select now runs inside a READ ONLY transaction on MySQL and MariaDB and is rolled back afterwards, so the database refuses writes made through stored functions, which the keyword checks could not see. The readme describes the advanced tools and their limits.
+* The Open MCP Dashboard widget now appears at the top of the wp-admin Dashboard instead of under the other widgets. A position you set by dragging it is kept. You can still hide it under Screen Options.
 * Removed the hidden languages/.gitkeep file and the Domain Path header. Translations come from translate.wordpress.org.
 * Plugin Check (2.2.0) reports no errors.
 

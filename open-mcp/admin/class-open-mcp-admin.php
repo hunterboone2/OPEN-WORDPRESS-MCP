@@ -26,7 +26,7 @@ class Open_MCP_Admin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
 		}
-		wp_add_dashboard_widget( 'open_mcp_dashboard_widget', __( 'Open MCP', 'open-mcp' ), array( $this, 'render_dashboard_widget' ) );
+		wp_add_dashboard_widget( 'open_mcp_dashboard_widget', __( 'Open MCP', 'open-mcp' ), array( $this, 'render_dashboard_widget' ), null, null, 'normal', 'high' );
 	}
 
 	/**
