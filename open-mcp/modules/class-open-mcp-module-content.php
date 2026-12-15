@@ -574,9 +574,11 @@ class Open_MCP_Module_Content {
 		if ( ! $res ) {
 			return new WP_Error( 'restore_failed', 'Failed to restore post.' );
 		}
+		// WordPress restores trashed posts as drafts unless they were never published; report where it landed.
 		return array(
 			'restored' => true,
 			'post_id'  => absint( $args['post_id'] ),
+			'status'   => get_post_status( absint( $args['post_id'] ) ),
 		);
 	}
 
@@ -661,16 +663,38 @@ class Open_MCP_Module_Content {
 		return $out;
 	}
 
+	/**
+	 * Whether a post meta key looks like it stores a credential (payment keys, API tokens, passwords).
+	 *
+	 * Such values are never needed to manage content, and read-only clients can call wp_get_post_meta.
+	 *
+	 * @param string $key Meta key.
+	 * @return bool
+	 */
+	public static function is_secret_meta_key( $key ) {
+		return (bool) preg_match( '/pass(word|wd)?($|_)|pwd|secret|token|api[_-]?key|private[_-]?key|credential|license[_-]?key|(^|_)auth($|_)/i', $key );
+	}
+
 	public function get_post_meta( $args ) {
 		$post_id = absint( $args['post_id'] );
+		if ( ! get_post( $post_id ) ) {
+			return new WP_Error( 'not_found', __( 'Post not found.', 'open-mcp' ) );
+		}
 		if ( ! empty( $args['key'] ) ) {
+			$key = (string) $args['key'];
 			return array(
 				'post_id' => $post_id,
-				'key'     => (string) $args['key'],
-				'value'   => get_post_meta( $post_id, (string) $args['key'], true ),
+				'key'     => $key,
+				'value'   => self::is_secret_meta_key( $key ) ? '[redacted]' : get_post_meta( $post_id, $key, true ),
 			);
 		}
-		return get_post_meta( $post_id );
+		$all = get_post_meta( $post_id );
+		foreach ( $all as $key => $values ) {
+			if ( self::is_secret_meta_key( (string) $key ) ) {
+				$all[ $key ] = array( '[redacted]' );
+			}
+		}
+		return $all;
 	}
 
 	public function set_post_meta( $args ) {

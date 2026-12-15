@@ -546,6 +546,27 @@ class Open_MCP_Core {
 	}
 
 	/**
+	 * Filter HTML that is written straight to post meta or plugin tables, bypassing WordPress's own filters.
+	 *
+	 * Accounts without the unfiltered_html capability (site administrators on multisite, for example) must not
+	 * be able to store scripts through a page builder tool when they could not through the editor.
+	 *
+	 * @param mixed $value String or nested array of strings.
+	 * @return mixed
+	 */
+	public static function filter_untrusted_html( $value ) {
+		if ( current_user_can( 'unfiltered_html' ) ) {
+			return $value;
+		}
+		return map_deep(
+			$value,
+			function ( $v ) {
+				return is_string( $v ) ? wp_kses_post( $v ) : $v;
+			}
+		);
+	}
+
+	/**
 	 * Whether advanced (dangerous) tools are enabled. Modules use this to gate privilege-changing arguments.
 	 *
 	 * @return bool

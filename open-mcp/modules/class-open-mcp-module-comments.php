@@ -201,24 +201,52 @@ class Open_MCP_Module_Comments {
 		return (array) $c;
 	}
 
+	/**
+	 * Get a comment or a not-found error.
+	 *
+	 * @param mixed $comment_id Comment ID.
+	 * @return WP_Comment|WP_Error
+	 */
+	private function find_comment( $comment_id ) {
+		$c = get_comment( absint( $comment_id ) );
+		return $c ? $c : new WP_Error( 'not_found', __( 'Comment not found.', 'open-mcp' ) );
+	}
+
 	public function create_comment( $args ) {
-		$user = wp_get_current_user();
-		$id   = wp_insert_comment(
+		$user    = wp_get_current_user();
+		$post    = get_post( absint( $args['post_id'] ) );
+		$content = wp_kses_post( (string) $args['content'] );
+		if ( ! $post || in_array( $post->post_type, array( 'revision', 'nav_menu_item' ), true ) ) {
+			return new WP_Error( 'not_found', __( 'Post not found.', 'open-mcp' ) );
+		}
+		if ( '' === trim( wp_strip_all_tags( $content ) ) ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'Comment content is empty.', 'open-mcp' ) );
+		}
+		// A comment written under another name is a guest comment, not one by the acting account.
+		$as_guest = ! empty( $args['author'] ) || ! empty( $args['email'] );
+		$id       = wp_insert_comment(
 			wp_slash(
 				array(
-					'comment_post_ID'      => absint( $args['post_id'] ),
-					'comment_content'      => wp_kses_post( (string) $args['content'] ),
+					'comment_post_ID'      => $post->ID,
+					'comment_content'      => $content,
 					'comment_author'       => ! empty( $args['author'] ) ? sanitize_text_field( $args['author'] ) : $user->display_name,
-					'comment_author_email' => ! empty( $args['email'] ) ? sanitize_email( $args['email'] ) : $user->user_email,
-					'user_id'              => $user->ID,
+					'comment_author_email' => ! empty( $args['email'] ) ? sanitize_email( $args['email'] ) : ( $as_guest ? '' : $user->user_email ),
+					'user_id'              => $as_guest ? 0 : $user->ID,
 					'comment_approved'     => 1,
 				)
 			)
 		);
-		return array( 'comment_id' => $id );
+		if ( ! $id ) {
+			return new WP_Error( 'insert_failed', __( 'WordPress could not save the comment.', 'open-mcp' ) );
+		}
+		return array( 'comment_id' => (int) $id );
 	}
 
 	public function update_comment( $args ) {
+		$c = $this->find_comment( $args['comment_id'] );
+		if ( is_wp_error( $c ) ) {
+			return $c;
+		}
 		$ok = wp_update_comment(
 			wp_slash(
 				array(
@@ -231,19 +259,36 @@ class Open_MCP_Module_Comments {
 	}
 
 	public function approve_comment( $args ) {
-		return array( 'approved' => (bool) wp_set_comment_status( absint( $args['comment_id'] ), 'approve' ) );
+		$c = $this->find_comment( $args['comment_id'] );
+		if ( is_wp_error( $c ) ) {
+			return $c;
+		}
+		// wp_set_comment_status() returns false when nothing changes, so an approved comment is already a success.
+		return array( 'approved' => '1' === (string) $c->comment_approved || (bool) wp_set_comment_status( (int) $c->comment_ID, 'approve' ) );
 	}
 
 	public function spam_comment( $args ) {
-		return array( 'spammed' => (bool) wp_spam_comment( absint( $args['comment_id'] ) ) );
+		$c = $this->find_comment( $args['comment_id'] );
+		if ( is_wp_error( $c ) ) {
+			return $c;
+		}
+		return array( 'spammed' => (bool) wp_spam_comment( (int) $c->comment_ID ) );
 	}
 
 	public function trash_comment( $args ) {
-		return array( 'trashed' => (bool) wp_trash_comment( absint( $args['comment_id'] ) ) );
+		$c = $this->find_comment( $args['comment_id'] );
+		if ( is_wp_error( $c ) ) {
+			return $c;
+		}
+		return array( 'trashed' => (bool) wp_trash_comment( (int) $c->comment_ID ) );
 	}
 
 	public function delete_comment( $args ) {
-		return array( 'deleted' => (bool) wp_delete_comment( absint( $args['comment_id'] ), true ) );
+		$c = $this->find_comment( $args['comment_id'] );
+		if ( is_wp_error( $c ) ) {
+			return $c;
+		}
+		return array( 'deleted' => (bool) wp_delete_comment( (int) $c->comment_ID, true ) );
 	}
 
 	public function reply_comment( $args ) {
@@ -251,13 +296,17 @@ class Open_MCP_Module_Comments {
 		if ( ! $parent ) {
 			return new WP_Error( 'not_found', 'Parent comment not found.' );
 		}
+		$content = wp_kses_post( (string) $args['content'] );
+		if ( '' === trim( wp_strip_all_tags( $content ) ) ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'Comment content is empty.', 'open-mcp' ) );
+		}
 		$user = wp_get_current_user();
 		$id   = wp_insert_comment(
 			wp_slash(
 				array(
 					'comment_post_ID'      => (int) $parent->comment_post_ID,
 					'comment_parent'       => (int) $parent->comment_ID,
-					'comment_content'      => wp_kses_post( (string) $args['content'] ),
+					'comment_content'      => $content,
 					'comment_author'       => $user->display_name,
 					'comment_author_email' => $user->user_email,
 					'user_id'              => $user->ID,

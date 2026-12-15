@@ -4,7 +4,7 @@ Tags: mcp, model-context-protocol, ai, oauth, elementor
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.3
+Stable tag: 2.5.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -76,6 +76,25 @@ Yes. Deleting the plugin from the Plugins screen drops the Open MCP tables and o
 
 == Changelog ==
 
+= 2.5.4 =
+Tested against Elementor 4.4.3 on a live local site, and every remaining module was exercised with normal and hostile input.
+
+Elementor
+* Edits made through the tools now show on the live page. Elementor's cached page HTML was not cleared, so visitors kept seeing the old layout.
+* Elementor 4 atomic layouts (e-flexbox, e-div-block, e-grid) are accepted at the top level, and elements can be added inside nested widgets such as tabs and accordions.
+* Widget types the site's Elementor does not have are reported with a warning instead of silently not rendering.
+* elementor_update_page_settings returns an error when nothing was passed instead of reporting success.
+
+Security
+* wp_get_post_meta redacts credential-looking meta values (payment keys, API keys, tokens, passwords), which read-only clients could read.
+* HTML written by the Elementor and Slider Revolution tools is filtered for accounts without the unfiltered_html capability (site administrators on multisite).
+
+Fixes
+* comments_create refused for missing posts and empty content; a comment posted under another name is no longer attributed to the acting administrator. Comment tools return an error for missing comments, and approving an approved comment succeeds.
+* seo_set_post_meta no longer writes meta for posts that do not exist.
+* wp_restore_post reports the status the post was restored to.
+* Integration suite grown to 326 checks, including real Elementor rendering.
+
 = 2.5.3 =
 Security
 * CORS: WordPress core's own headers were overriding the plugin's, so any website origin was reflected with credentials allowed. Open MCP routes now send CORS headers only for allow-listed origins and never allow credentials.
@@ -122,6 +141,9 @@ Improvements
 * Added revslider_set_slider_mode.
 
 == Upgrade Notice ==
+
+= 2.5.4 =
+Fixes Elementor edits not appearing on the live page, adds Elementor 4 layout support, and redacts credential-looking post meta.
 
 = 2.5.3 =
 Security release: fixes cross-origin (CORS) exposure and several privilege and data-leak issues. Administrator-level user changes and cron_unschedule now need Advanced tools; revslider_set_slide_bg_image needs slide_id or all_slides.

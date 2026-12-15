@@ -184,6 +184,7 @@ $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '\\_transient
 $wpdb->query( "TRUNCATE {$wpdb->prefix}open_mcp_edits" );
 $wpdb->query( "TRUNCATE {$wpdb->prefix}open_mcp_snapshots" );
 $wpdb->query( "TRUNCATE {$wpdb->prefix}open_mcp_workspaces" );
+delete_transient( 'elementor_activation_redirect' );
 """)
 settings(enabled=True, read_only_mode=False, require_approval=False, allow_dangerous_tools=False, cors_origins="", allow_query_token=False, allow_app_password=True, oauth_static_redirect_uris="", audit_logging=True)
 MASTER = wp("echo Open_MCP_Core::instance()->rotate_token();")
@@ -794,6 +795,114 @@ if att:
     call(FU, "media_delete", {"attachment_id": att})
 ok, d, _ = call(FU, "themes_update_custom_css", {"css": "body{color:red}</style><script>alert(1)</script>"})
 check("css: markup in custom CSS refused", not ok, d)
+
+# ---------------------------------------------------------------------------------------------------- COMMENTS, SEO, META, MISC
+cpost = int(wp("echo wp_insert_post( array( 'post_title' => 'Comment target', 'post_status' => 'publish', 'post_content' => 'body' ) );"))
+ok, d, _ = call(FU, "comments_create", {"post_id": 99999999, "content": "orphan"})
+check("comments: no comments on missing posts", not ok, d)
+ok, d, _ = call(FU, "comments_create", {"post_id": cpost, "content": "   <p> </p> "})
+check("comments: empty content refused", not ok, d)
+ok, d, _ = call(FU, "comments_create", {"post_id": cpost, "content": "Hello <b>there</b><script>x()</script>", "author": "Guest Person"})
+cid = d.get("comment_id") if ok else 0
+row = json.loads(wp("echo wp_json_encode( get_comment( %d ) );" % cid)) if cid else {}
+check("comments: guest comment is filtered and not attributed to the admin", ok and "<script" not in row.get("comment_content", "<script") and row.get("user_id") == "0" and row.get("comment_author") == "Guest Person", row)
+ok, d, _ = call(FU, "comments_approve", {"comment_id": cid})
+check("comments: approving an approved comment succeeds", ok and d.get("approved") is True, d)
+ok, d, _ = call(FU, "comments_reply", {"comment_id": cid, "content": "A reply"})
+check("comments: reply attaches to the same post", ok and wp("echo get_comment( %d )->comment_post_ID;" % d.get("reply_id", 0)) == str(cpost), d)
+for tool in ("comments_update", "comments_approve", "comments_spam", "comments_trash", "comments_delete"):
+    ok, d, _ = call(FU, tool, {"comment_id": 99999999, "content": "x"})
+    check("comments: %s on a missing comment is an error" % tool, not ok, d)
+ok, d, _ = call(RO, "comments_delete", {"comment_id": cid})
+check("comments: read-only client cannot delete", not ok and wp("echo get_comment( %d ) ? 'y' : 'n';" % cid) == "y", d)
+ok, d, _ = call(FU, "comments_delete", {"comment_id": cid})
+check("comments: delete works", ok and d.get("deleted") is True, d)
+
+ok, d, _ = call(FU, "seo_set_post_meta", {"post_id": 99999999, "title": "x"})
+check("seo: no meta on missing posts", not ok, d)
+ok, d, _ = call(FU, "seo_set_post_meta", {"post_id": cpost, "title": "SEO <script>T</script> title", "description": "Desc"})
+ok2, d2, _ = call(RO, "seo_get_post_meta", {"post_id": cpost})
+check("seo: title is stored without markup", ok and ok2 and "<" not in d2["open_mcp"]["title"] and d2["open_mcp"]["description"] == "Desc", d2)
+
+wp("update_post_meta( %d, '_stripe_secret_key', 'sk_live_SHOULDNOTLEAK' ); update_post_meta( %d, 'gateway_api_key', 'AK-SHOULDNOTLEAK' ); update_post_meta( %d, 'subtitle', 'fine' ); update_post_meta( %d, 'author_note', 'also fine' );" % (cpost, cpost, cpost, cpost))
+ok, d, raw = call(RO, "wp_get_post_meta", {"post_id": cpost})
+check("meta: credential-looking post meta is redacted", ok and "SHOULDNOTLEAK" not in json.dumps(raw) and d.get("subtitle") == ["fine"] and d.get("author_note") == ["also fine"], d)
+ok, d, raw = call(RO, "wp_get_post_meta", {"post_id": cpost, "key": "_stripe_secret_key"})
+check("meta: redacted when asked for by key", ok and "SHOULDNOTLEAK" not in json.dumps(raw), d)
+ok, d, _ = call(RO, "wp_get_post_meta", {"post_id": 99999999})
+check("meta: missing post is an error", not ok, d)
+
+ok, d, _ = call(FU, "wp_trash_post", {"post_id": cpost})
+ok2, d2, _ = call(FU, "wp_restore_post", {"post_id": cpost})
+check("content: restore reports the resulting status", ok and ok2 and d2.get("status") == wp("echo get_post_status( %d );" % cpost), d2)
+ok, d, _ = call(FU, "wp_restore_revision", {"revision_id": cpost})
+check("content: a non-revision cannot be 'restored'", not ok, d)
+
+for url in ("http://169.254.169.254/latest/x.png", "http://127.0.0.1:22/x.png", "http://10.0.0.1/x.png", "file:///etc/passwd", BASE + "/wp-config.php?x=.png"):
+    ok, d, _ = call(FU, "media_upload_from_url", {"url": url})
+    check("media: upload_from_url refuses %s" % url, not ok, d)
+for url in ("http://localhost:22/", "http://169.254.169.254/", BASE.replace("://", "://x@") + "@evil.example/"):
+    ok, d, _ = call(RO, "site_check_url_status", {"url": url})
+    check("site: url check refuses %s" % url, not ok, d)
+ok, d, _ = call(RO, "site_get_debug_log", {"lines": 5})
+check("site: debug log is not readable by read-only clients", not ok, d)
+ok, d, _ = call(RO, "playground_test_regex", {"pattern": "/(a+)+$/", "text": "a" * 40 + "b"})
+check("playground: catastrophic regex is stopped", not ok, d)
+ok, d, _ = call(RO, "plugins_get_info", {"plugin_file": "../../wp-config.php"})
+check("plugins: path traversal refused", not ok, d)
+for name in ("omcp_dcr_rl_x", "omcp_oauth_code_x"):
+    ok, d, _ = call(FU, "transients_set", {"name": name, "value": "0"})
+    ok2, d2, _ = call(RO, "transients_get", {"name": name})
+    check("transients: internal transient %s is off limits" % name, not ok and not ok2, (d, d2))
+settings(allow_dangerous_tools=True)
+ok, d, _ = call(FU, "db_describe_table", {"table": "wp_posts; DROP TABLE x"})
+check("db: describe_table rejects injected names", not ok, d)
+settings(allow_dangerous_tools=False)
+out = wp("add_filter( 'user_has_cap', function ( $c ) { $c['unfiltered_html'] = false; return $c; } ); wp_set_current_user( 1 ); echo wp_json_encode( Open_MCP_Core::filter_untrusted_html( array( 'a' => '<b>ok</b><script>x()</script>', 'n' => 5 ) ) );")
+check("html: builder HTML is filtered for accounts without unfiltered_html", "<script" not in out and "<b>ok" in out and '"n":5' in out, out)
+wp("wp_delete_post( %d, true );" % cpost)
+
+# ---------------------------------------------------------------------------------------------------- REAL ELEMENTOR
+# Only runs when the Elementor plugin is active on the test site.
+if wp("echo defined( 'ELEMENTOR_VERSION' ) ? 'y' : 'n';") == "y":
+    def front(post_id):
+        return http("GET", wp("echo get_permalink( %d );" % post_id))[1]
+
+    rp = int(wp("echo wp_insert_post( array( 'post_title' => 'Real Elementor', 'post_type' => 'page', 'post_status' => 'publish' ) );"))
+    ok, d, _ = call(FU, "elementor_set_data", {"post_id": rp, "template": "elementor_canvas", "elements": [{"elType": "container", "elements": [
+        {"elType": "widget", "widgetType": "heading", "settings": {"title": "RE-FIRST-TITLE", "title_color": "#ff0000"}},
+        {"elType": "widget", "widgetType": "text-editor", "settings": {"editor": "<p>RE-PARA é</p>"}}]}]})
+    check("real elementor: set_data saves without warnings", ok and "warning" not in d, d)
+    html = front(rp)
+    check("real elementor: page renders through Elementor on the canvas template", "RE-FIRST-TITLE" in html and "RE-PARA" in html and "elementor-template-canvas" in html)
+    check("real elementor: version meta is the real version", wp("echo get_post_meta( %d, '_elementor_version', true ) === ELEMENTOR_VERSION ? 'y' : 'n';" % rp) == "y")
+    ok, tree, _ = call(RO, "elementor_get_tree", {"post_id": rp})
+    cont_id = tree["tree"][0]["id"]
+    head_id = tree["tree"][0]["children"][0]["id"]
+    ok, d, _ = call(FU, "elementor_update_element", {"post_id": rp, "element_id": head_id, "settings": {"title": "RE-SECOND-TITLE"}})
+    html = front(rp)
+    check("real elementor: edits show on the live page (render cache cleared)", ok and "RE-SECOND-TITLE" in html and "RE-FIRST-TITLE" not in html)
+    ok, d, _ = call(FU, "elementor_add_widget", {"post_id": rp, "parent_id": cont_id, "widget_type": "button", "settings": {"text": "RE-BUTTON"}})
+    ok2, d2, _ = call(FU, "elementor_find_and_replace_text", {"post_id": rp, "search": "RE-SECOND-TITLE", "replace": "RE-THIRD-TITLE"})
+    html = front(rp)
+    check("real elementor: added widget and replaced text render", ok and ok2 and "RE-BUTTON" in html and "RE-THIRD-TITLE" in html, (d, d2))
+    ok, d, _ = call(FU, "elementor_add_widget", {"post_id": rp, "parent_id": cont_id, "widget_type": "no-such-widget"})
+    check("real elementor: unknown widget types are flagged", ok and "no-such-widget" in d.get("warning", ""), d)
+    call(FU, "elementor_delete_element", {"post_id": rp, "element_id": d.get("widget_id", "")})
+    ok, d, _ = call(FU, "elementor_set_data", {"post_id": rp, "elements": [{"elType": "widget", "widgetType": "heading"}]})
+    check("real elementor: widgets still cannot be top-level", not ok, d)
+    ok, d, _ = call(FU, "elementor_update_page_settings", {"post_id": rp})
+    check("real elementor: empty page-settings update is an error", not ok, d)
+    native = wp("wp_set_current_user( 1 ); $d = \\Elementor\\Plugin::$instance->documents->get( %d ); echo $d && $d->is_built_with_elementor() && $d->save( array( 'elements' => $d->get_elements_data() ) ) ? 'y' : 'n';" % rp)
+    check("real elementor: Elementor itself can load and re-save the layout", native == "y", native)
+    if "e-flexbox" in wp("echo implode( ',', array_keys( \\Elementor\\Plugin::$instance->elements_manager->get_element_types() ) );"):
+        ap = int(wp("echo wp_insert_post( array( 'post_title' => 'Atomic Elementor', 'post_type' => 'page', 'post_status' => 'publish' ) );"))
+        ok, d, _ = call(FU, "elementor_set_data", {"post_id": ap, "elements": [{"elType": "e-flexbox", "elements": [{"elType": "widget", "widgetType": "e-heading"}]}]})
+        check("real elementor: atomic (version 4) layouts are accepted", ok and "warning" not in d, d)
+        wp("wp_delete_post( %d, true );" % ap)
+    wp("wp_delete_post( %d, true );" % rp)
+else:
+    print("skip  real Elementor checks (Elementor is not active on the test site)")
 
 # ---------------------------------------------------------------------------------------------------- AUDIT LOG
 ok, d, _ = call(FU, "users_create", {"username": "omcp_logtest", "email": "omcp_logtest@example.test", "password": "Very-Secret-Pw-123"})

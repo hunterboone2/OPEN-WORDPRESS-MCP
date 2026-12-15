@@ -316,6 +316,77 @@ class Open_MCP_Module_Elementor {
 	}
 
 	/**
+	 * Whether an element type may sit at the top level of a page.
+	 *
+	 * Classic layouts use container/section; Elementor 4 atomic layouts use e-flexbox, e-div-block, e-grid.
+	 * Widgets and columns always need a parent.
+	 *
+	 * @param string $type Element type (elType).
+	 * @return bool
+	 */
+	private function can_be_top_level( $type ) {
+		if ( '' === $type || 'widget' === $type || 'column' === $type ) {
+			return false;
+		}
+		if ( class_exists( '\Elementor\Plugin' ) && isset( \Elementor\Plugin::$instance->elements_manager ) ) {
+			try {
+				return null !== \Elementor\Plugin::$instance->elements_manager->get_element_types( $type );
+			} catch ( Throwable $e ) {
+				return false;
+			}
+		}
+		return in_array( $type, array( 'container', 'section', 'e-flexbox', 'e-div-block', 'e-grid' ), true );
+	}
+
+	/**
+	 * Widget types in a tree that the running Elementor does not know. Elementor silently skips these on render.
+	 *
+	 * @param array $elements Elements array.
+	 * @return string[] Unknown widget type names (empty when Elementor is inactive, as nothing can be checked).
+	 */
+	private function unknown_widget_types( $elements ) {
+		if ( ! class_exists( '\Elementor\Plugin' ) || ! isset( \Elementor\Plugin::$instance->widgets_manager ) || ! is_array( $elements ) ) {
+			return array();
+		}
+		$unknown = array();
+		foreach ( $elements as $el ) {
+			if ( ! is_array( $el ) ) {
+				continue;
+			}
+			if ( isset( $el['elType'] ) && 'widget' === $el['elType'] ) {
+				$type = isset( $el['widgetType'] ) ? (string) $el['widgetType'] : '';
+				try {
+					if ( '' === $type || ! \Elementor\Plugin::$instance->widgets_manager->get_widget_types( $type ) ) {
+						$unknown[] = $type;
+					}
+				} catch ( Throwable $e ) {
+					$unknown[] = $type;
+				}
+			}
+			if ( ! empty( $el['elements'] ) ) {
+				$unknown = array_merge( $unknown, $this->unknown_widget_types( $el['elements'] ) );
+			}
+		}
+		return array_values( array_unique( $unknown ) );
+	}
+
+	/**
+	 * Add a warning to a tool result when a layout uses widget types Elementor will not render.
+	 *
+	 * @param array $result   Tool result.
+	 * @param array $elements Elements that were just saved.
+	 * @return array
+	 */
+	private function with_widget_warning( $result, $elements ) {
+		$unknown = $this->unknown_widget_types( $elements );
+		if ( $unknown ) {
+			/* translators: %s: comma-separated widget type names. */
+			$result['warning'] = sprintf( __( 'Saved, but this site\'s Elementor does not have these widget types and will not show them: %s', 'open-mcp' ), implode( ', ', $unknown ) );
+		}
+		return $result;
+	}
+
+	/**
 	 * Generate a unique 7-character hex Elementor element ID.
 	 *
 	 * @return string
@@ -447,7 +518,7 @@ class Open_MCP_Module_Elementor {
 			}
 		}
 
-		$normalized = $this->normalize_elements( $elements, false );
+		$normalized = Open_MCP_Core::filter_untrusted_html( $this->normalize_elements( $elements, false ) );
 		$json       = wp_json_encode( $normalized );
 		if ( false === $json ) {
 			return new WP_Error( 'json_encode_failed', 'Failed to encode Elementor JSON data.' );
@@ -495,6 +566,9 @@ class Open_MCP_Module_Elementor {
 	public function flush_elementor_css( $post_id = 0 ) {
 		if ( $post_id > 0 ) {
 			delete_post_meta( $post_id, '_elementor_css' );
+			// Elementor serves rendered HTML and asset lists from these; left in place, visitors keep seeing the old layout.
+			delete_post_meta( $post_id, '_elementor_element_cache' );
+			delete_post_meta( $post_id, '_elementor_page_assets' );
 			if ( class_exists( '\Elementor\Core\Files\CSS\Post' ) ) {
 				try {
 					$css_file = \Elementor\Core\Files\CSS\Post::create( $post_id );
@@ -588,8 +662,9 @@ class Open_MCP_Module_Elementor {
 	private function insert_into_parent_recursive( &$elements, $parent_id, $new_el, $position = null ) {
 		foreach ( $elements as &$el ) {
 			if ( isset( $el['id'] ) && $el['id'] === $parent_id ) {
-				if ( isset( $el['elType'] ) && 'widget' === $el['elType'] ) {
-					return false; // Widgets cannot contain other elements.
+				// Ordinary widgets cannot contain elements; Elementor's nested widgets (tabs, accordion) can.
+				if ( isset( $el['elType'] ) && 'widget' === $el['elType'] && empty( $el['elements'] ) && 0 !== strpos( isset( $el['widgetType'] ) ? (string) $el['widgetType'] : '', 'nested-' ) ) {
+					return false;
 				}
 				if ( ! isset( $el['elements'] ) || ! is_array( $el['elements'] ) ) {
 					$el['elements'] = array();
@@ -776,8 +851,8 @@ class Open_MCP_Module_Elementor {
 		// Elementor only renders containers or sections at the top level of a page; anything else breaks the editor.
 		foreach ( $elements as $top ) {
 			$type = ( is_array( $top ) && ! empty( $top['elType'] ) ) ? sanitize_key( (string) $top['elType'] ) : 'container';
-			if ( ! is_array( $top ) || ! in_array( $type, array( 'container', 'section' ), true ) ) {
-				return new WP_Error( 'invalid_structure', __( 'Top-level Elementor elements must be container or section objects. Put widgets inside a container.', 'open-mcp' ) );
+			if ( ! is_array( $top ) || ! $this->can_be_top_level( $type ) ) {
+				return new WP_Error( 'invalid_structure', __( 'Top-level Elementor elements must be layout elements such as container, section, e-flexbox or e-div-block. Put widgets inside one of those.', 'open-mcp' ) );
 			}
 		}
 
@@ -785,12 +860,15 @@ class Open_MCP_Module_Elementor {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array(
-			'updated'            => true,
-			'post_id'            => $post_id,
-			'top_level_elements' => count( $elements ),
-			'url'                => get_permalink( $post_id ),
-			'elementor_edit_url' => admin_url( 'post.php?post=' . $post_id . '&action=elementor' ),
+		return $this->with_widget_warning(
+			array(
+				'updated'            => true,
+				'post_id'            => $post_id,
+				'top_level_elements' => count( $elements ),
+				'url'                => get_permalink( $post_id ),
+				'elementor_edit_url' => admin_url( 'post.php?post=' . $post_id . '&action=elementor' ),
+			),
+			$elements
 		);
 	}
 
@@ -895,11 +973,14 @@ class Open_MCP_Module_Elementor {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array(
-			'added'       => true,
-			'post_id'     => $post_id,
-			'widget_id'   => $new_id,
-			'widget_type' => $widget['widgetType'],
+		return $this->with_widget_warning(
+			array(
+				'added'       => true,
+				'post_id'     => $post_id,
+				'widget_id'   => $new_id,
+				'widget_type' => $widget['widgetType'],
+			),
+			array( $widget )
 		);
 	}
 
@@ -937,7 +1018,7 @@ class Open_MCP_Module_Elementor {
 
 		$pos       = isset( $args['position'] ) ? $args['position'] : null;
 		$target_id = isset( $args['target_parent_id'] ) ? (string) $args['target_parent_id'] : '';
-		if ( '' === $target_id && ( ! isset( $removed['elType'] ) || ! in_array( $removed['elType'], array( 'container', 'section' ), true ) ) ) {
+		if ( '' === $target_id && ( ! isset( $removed['elType'] ) || ! $this->can_be_top_level( (string) $removed['elType'] ) ) ) {
 			return new WP_Error( 'invalid_structure', __( 'Only containers and sections can sit at the top level. Give a target_parent_id for widgets and columns.', 'open-mcp' ) );
 		}
 		if ( isset( $removed['elType'] ) && 'container' === $removed['elType'] ) {
@@ -1038,9 +1119,12 @@ class Open_MCP_Module_Elementor {
 				return $template;
 			}
 		}
+		if ( '' === $template && ( ! isset( $args['page_settings'] ) || ! is_array( $args['page_settings'] ) || ! $args['page_settings'] ) ) {
+			return new WP_Error( 'nothing_to_update', __( 'Pass page_settings (an object) and/or wp_template.', 'open-mcp' ) );
+		}
 		if ( isset( $args['page_settings'] ) && is_array( $args['page_settings'] ) ) {
 			$current = get_post_meta( $post_id, '_elementor_page_settings', true );
-			$merged  = array_merge( is_array( $current ) ? $current : array(), $args['page_settings'] );
+			$merged  = array_merge( is_array( $current ) ? $current : array(), Open_MCP_Core::filter_untrusted_html( $args['page_settings'] ) );
 			update_post_meta( $post_id, '_elementor_page_settings', wp_slash( $merged ) );
 		}
 		if ( '' !== $template ) {

@@ -31,7 +31,7 @@ GPL-2.0-or-later
 
 ## Tests
 
-`tests/integration/run.py` runs about 280 end-to-end checks (auth, client modes, capabilities, OAuth, CORS, and every module) against a disposable local WordPress site with WP-CLI. It creates and deletes content, so never point it at a live site.
+`tests/integration/run.py` runs about 330 end-to-end checks (auth, client modes, capabilities, OAuth, CORS, and every module, plus real Elementor rendering when Elementor is active) against a disposable local WordPress site with WP-CLI. It creates and deletes content, so never point it at a live site.
 
 ```
 WP_CLI="wp --path=/path/to/site" BASE=http://localhost:8089 ADMIN_USER=admin ADMIN_PASS=... python3 tests/integration/run.py

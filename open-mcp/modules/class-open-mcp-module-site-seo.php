@@ -300,6 +300,12 @@ class Open_MCP_Module_Site_SEO {
 
 	public function seo_set_meta( $args ) {
 		$id = absint( $args['post_id'] );
+		if ( ! get_post( $id ) ) {
+			return new WP_Error( 'not_found', __( 'Post not found.', 'open-mcp' ) );
+		}
+		if ( ! isset( $args['title'] ) && ! isset( $args['description'] ) ) {
+			return new WP_Error( 'open_mcp_invalid_params', __( 'Pass title and/or description.', 'open-mcp' ) );
+		}
 		if ( isset( $args['title'] ) ) {
 			$t = sanitize_text_field( (string) $args['title'] );
 			update_post_meta( $id, '_open_mcp_seo_title', wp_slash( $t ) );

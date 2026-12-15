@@ -275,7 +275,7 @@ class Open_MCP_Module_RevSlider {
 		if ( is_string( $val ) ) {
 			foreach ( $map as $search => $replace ) {
 				$c      = 0;
-				$val    = str_replace( (string) $search, (string) $replace, $val, $c );
+				$val    = str_replace( (string) $search, (string) Open_MCP_Core::filter_untrusted_html( (string) $replace ), $val, $c );
 				$count += $c;
 			}
 			return $val;
@@ -426,7 +426,7 @@ class Open_MCP_Module_RevSlider {
 		global $wpdb;
 		$slide_id  = absint( $args['slide_id'] );
 		$layer_key = (string) $args['layer_key'];
-		$text      = (string) $args['text'];
+		$text      = (string) Open_MCP_Core::filter_untrusted_html( (string) $args['text'] );
 		$updated   = 0;
 		$found     = 0;
 
