@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<ruleset name="Open MCP">
+	<description>Coding standards for Open MCP.</description>
+	<file>./open-mcp</file>
+	<arg name="extensions" value="php"/>
+	<arg value="sp"/>
+	<config name="minimum_wp_version" value="6.2"/>
+	<config name="testVersion" value="7.4-"/>
+	<rule ref="WordPress-Extra"/>
+	<rule ref="PHPCompatibilityWP"/>
+	<rule ref="WordPress.WP.I18n">
+		<properties>
+			<property name="text_domain" type="array"><element value="open-mcp"/></property>
+		</properties>
+	</rule>
+	<!-- Custom tables and options are queried directly by design; caching is handled where it matters. -->
+	<rule ref="WordPress.DB.DirectDatabaseQuery.NoCaching">
+		<severity>0</severity>
+	</rule>
+</ruleset>

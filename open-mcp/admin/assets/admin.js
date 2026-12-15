@@ -2,8 +2,14 @@
 	'use strict';
 
 	const cfg = window.OpenMCPConfig || {};
+	const { __, sprintf } = wp.i18n;
 	let state = { settings: {}, modules: [], tools: [], clients: [], models: [], connections: [], endpoint: '' };
 	let selectedTool = null;
+
+	// Secrets are stored hashed on the server, so they are only known right after creation/rotation.
+	let freshMasterToken = '';
+	let freshOauthSecret = '';
+	const freshClientTokens = {};
 
 	const PROVIDER_PRESETS = {
 		gemini: {
@@ -89,13 +95,18 @@
 	function renderDashboard() {
 		const s = state.settings;
 		document.getElementById('omcp-endpoint').value = state.endpoint || cfg.rpcUrl;
-		document.getElementById('omcp-token').value = s.bearer_token || '';
+		document.getElementById('omcp-token').value = freshMasterToken || s.bearer_token_masked || '';
 		const oa = state.oauth || {};
 		const oaId = document.getElementById('omcp-oauth-client-id');
 		const oaSec = document.getElementById('omcp-oauth-client-secret');
 		if (oaId) oaId.value = oa.client_id || '';
-		if (oaSec) oaSec.value = oa.client_secret || '';
+		if (oaSec) oaSec.value = freshOauthSecret || oa.client_secret_masked || '';
 		document.getElementById('set-enabled').checked = !!s.enabled;
+		document.getElementById('set-app-password').checked = !!s.allow_app_password;
+		document.getElementById('set-dangerous').checked = !!s.allow_dangerous_tools;
+		document.getElementById('set-cors').value = s.cors_origins || '';
+		document.getElementById('set-oauth-redirects').value = s.oauth_static_redirect_uris || '';
+		document.getElementById('set-log-days').value = s.log_retention_days || 30;
 		document.getElementById('set-require-approval').checked = !!s.require_approval;
 		document.getElementById('set-read-only').checked = !!s.read_only_mode;
 		document.getElementById('set-audit-logging').checked = !!s.audit_logging;
@@ -115,7 +126,7 @@
 				'open-mcp-wordpress': {
 					url: state.endpoint || cfg.rpcUrl,
 					headers: {
-						Authorization: 'Bearer ' + (s.bearer_token || ''),
+						Authorization: 'Bearer ' + (freshMasterToken || __('<YOUR_MASTER_TOKEN>', 'open-mcp')),
 					},
 				},
 			},
@@ -125,8 +136,9 @@
 
 	function buildClientConfig(client) {
 		const url = state.endpoint || cfg.rpcUrl;
+		const token = freshClientTokens[client.id] || '<YOUR_CLIENT_TOKEN>';
 		if (client.type === 'gemini') {
-			return `MCP Server URL: ${url}\nHeader: Authorization: Bearer ${client.token}`;
+			return `MCP Server URL: ${url}\nHeader: Authorization: Bearer ${token}`;
 		}
 		return JSON.stringify(
 			{
@@ -134,7 +146,7 @@
 					[client.slug || 'open-mcp-wordpress']: {
 						url,
 						headers: {
-							Authorization: 'Bearer ' + client.token,
+							Authorization: 'Bearer ' + token,
 						},
 					},
 				},
@@ -153,7 +165,7 @@
 
 		const pillText = document.getElementById('omcp-conn-pill-text');
 		if (pillText) {
-			pillText.textContent = `${conns.length} Connected • ${models.length} Models`;
+			pillText.textContent = sprintf(__('%1$d Connected • %2$d Models', 'open-mcp'), conns.length, models.length);
 		}
 		const m1 = document.getElementById('m-active-conns');
 		const m2 = document.getElementById('m-oauth-grants');
@@ -170,7 +182,7 @@
 		].filter(Boolean);
 
 		const html = !conns.length
-			? '<p class="description">No active client requests recorded yet. Once Gemini or LM Studio calls any tool, it will appear here automatically.</p>'
+			? '<p class="description">' + esc(__('No active client requests recorded yet. Once Gemini or LM Studio calls any tool, it will appear here automatically.', 'open-mcp')) + '</p>'
 			: conns
 					.map(
 						(c) => `
@@ -181,7 +193,7 @@
 						<strong>${esc(c.name)}</strong>
 						<span class="omcp-tag">${esc(c.auth_method)}</span>
 						<div style="font-size:12px;color:#6b7280;margin-top:4px;">
-							Calls: <strong>${c.call_count || 0}</strong> &bull; Last seen: ${esc(c.last_seen || 'Just now')}${c.ip ? ' &bull; IP: ' + esc(c.ip) : ''}
+							Calls: <strong>${c.call_count || 0}</strong> &bull; Last seen: ${esc(c.last_seen || __('Just now', 'open-mcp'))}${c.ip ? ' &bull; IP: ' + esc(c.ip) : ''}
 						</div>
 					</div>
 					<div class="omcp-btn-row">
@@ -197,24 +209,24 @@
 			list.innerHTML = html;
 			list.querySelectorAll('.omcp-conn-rename').forEach((btn) => {
 				btn.addEventListener('click', async () => {
-					const next = prompt('Rename connected client:', btn.dataset.name || '');
+					const next = prompt(__('Rename connected client:', 'open-mcp'), btn.dataset.name || '');
 					if (!next || !next.trim()) return;
 					const res = await api('/admin/connections/rename', 'POST', { key: btn.dataset.key, name: next.trim() });
 					if (res.ok) {
 						state.connections = res.connections || [];
 						renderConnections();
 						renderDashboard();
-						toast('Client renamed.');
+						toast(__('Client renamed.', 'open-mcp'));
 					} else {
-						toast(res.error || 'Rename failed.');
+						toast(res.error || __('Rename failed.', 'open-mcp'));
 					}
 				});
 			});
 			list.querySelectorAll('.omcp-conn-revoke').forEach((btn) => {
 				btn.addEventListener('click', async () => {
 					const note = btn.dataset.method === 'Master Token'
-						? 'Remove this session record? (To block Master Token access completely, also click Rotate on Master Bearer Token.)'
-						: 'Revoke access for this connected client?';
+						? __('Remove this session record? (To block Master Token access completely, also click Rotate on Master Bearer Token.)', 'open-mcp')
+						: __('Revoke access for this connected client?', 'open-mcp');
 					if (!confirm(note)) return;
 					const res = await api('/admin/connections/revoke', 'POST', { key: btn.dataset.key });
 					if (res.ok) {
@@ -223,7 +235,7 @@
 						renderConnections();
 						renderClients();
 						renderDashboard();
-						toast('Access revoked.');
+						toast(__('Access revoked.', 'open-mcp'));
 					}
 				});
 			});
@@ -234,7 +246,7 @@
 		const list = document.getElementById('omcp-clients-list');
 		const clients = state.clients || [];
 		if (!clients.length) {
-			list.innerHTML = '<p class="description">No individual clients added yet. Add Gemini, LM Studio, Claude, or Cursor above to issue per-client tokens.</p>';
+			list.innerHTML = '<p class="description">' + esc(__('No individual clients added yet. Add Gemini, LM Studio, Claude, or Cursor above to issue per-client tokens.', 'open-mcp')) + '</p>';
 			return;
 		}
 		const modeLabel = { full: 'Full Access', approval: 'Approval Required', read_only: 'Read-Only' };
@@ -252,7 +264,7 @@
 					<div style="font-size:11px;color:#6b7280;">Calls: ${c.call_count || 0}${c.last_seen ? ' • Last: ' + esc(c.last_seen) : ''}</div>
 				</div>
 				<div class="omcp-input-row" style="margin-top:8px;">
-					<input type="text" readonly class="omcp-input omcp-mono" value="${esc(c.token)}" />
+					<input type="text" readonly class="omcp-input omcp-mono" value="${esc(freshClientTokens[c.id] || c.token_masked || '')}" />
 					<button class="button omcp-cli-copy-cfg" data-id="${esc(c.id)}">Copy Config</button>
 					<button class="button omcp-cli-rotate" data-id="${esc(c.id)}">Rotate</button>
 					<button class="button omcp-cli-toggle" data-id="${esc(c.id)}">${c.enabled ? 'Disable' : 'Enable'}</button>
@@ -267,18 +279,23 @@
 				const c = (state.clients || []).find((x) => x.id === btn.dataset.id);
 				if (!c) return;
 				navigator.clipboard.writeText(buildClientConfig(c));
-				toast(`Copied config for ${c.name}.`);
+				toast(
+					freshClientTokens[c.id]
+						? sprintf(__('Copied config for %s.', 'open-mcp'), c.name)
+						: sprintf(__('Copied config for %s. The token is hidden after creation, so replace <YOUR_CLIENT_TOKEN> or click Rotate to get a new one.', 'open-mcp'), c.name)
+				);
 			});
 		});
 
 		list.querySelectorAll('.omcp-cli-rotate').forEach((btn) => {
 			btn.addEventListener('click', async () => {
-				if (!confirm('Rotate token for this client?')) return;
+				if (!confirm(__('Rotate token for this client? The old token stops working immediately.', 'open-mcp'))) return;
 				const res = await api(`/admin/clients/${btn.dataset.id}/rotate`, 'POST');
 				if (res.ok) {
+					if (res.client && res.client.token) freshClientTokens[res.client.id] = res.client.token;
 					state.clients = res.clients;
 					renderClients();
-					toast('Client token rotated.');
+					toast(__('Client token rotated. Copy it now: it will be hidden after you leave this page.', 'open-mcp'));
 				}
 			});
 		});
@@ -292,20 +309,20 @@
 					state.clients = res.clients;
 					renderClients();
 					renderDashboard();
-					toast(c.enabled ? 'Client disabled.' : 'Client enabled.');
+					toast(c.enabled ? __('Client disabled.', 'open-mcp') : __('Client enabled.', 'open-mcp'));
 				}
 			});
 		});
 
 		list.querySelectorAll('.omcp-cli-del').forEach((btn) => {
 			btn.addEventListener('click', async () => {
-				if (!confirm('Delete this MCP client and revoke its token?')) return;
+				if (!confirm(__('Delete this MCP client and revoke its token?', 'open-mcp'))) return;
 				const res = await api(`/admin/clients/${btn.dataset.id}`, 'DELETE');
 				if (res.ok) {
 					state.clients = res.clients;
 					renderClients();
 					renderDashboard();
-					toast('Client deleted.');
+					toast(__('Client deleted.', 'open-mcp'));
 				}
 			});
 		});
@@ -315,7 +332,7 @@
 		const list = document.getElementById('omcp-models-list');
 		const models = state.models || [];
 		if (!models.length) {
-			list.innerHTML = '<p class="description">No AI models configured yet. Add Gemini, LM Studio, OpenAI, Claude, or Ollama above.</p>';
+			list.innerHTML = '<p class="description">' + esc(__('No AI models configured yet. Add Gemini, LM Studio, OpenAI, Claude, or Ollama above.', 'open-mcp')) + '</p>';
 			return;
 		}
 		list.innerHTML = models
@@ -335,7 +352,7 @@
 					</div>
 				</div>
 				<div style="font-size:12px;color:#4b5563;margin-top:6px;">
-					Model: <code>${esc(m.model_id)}</code> &bull; Key: <code>${esc(m.api_key_masked || 'None')}</code>
+					Model: <code>${esc(m.model_id)}</code> &bull; Key: <code>${esc(m.api_key_masked || __('None', 'open-mcp'))}</code>
 					<div style="margin-top:2px;word-break:break-all;color:#6b7280;">${esc(m.endpoint)}</div>
 				</div>
 			</div>`
@@ -349,7 +366,7 @@
 				const res = await api(`/admin/models/${btn.dataset.id}/test`, 'POST');
 				btn.disabled = false;
 				btn.textContent = 'Test';
-				toast(res.ok ? `Connected (${res.http_code}, ${res.duration_ms} ms)` : `Test failed: ${res.error || 'Unknown error'}`);
+				toast(res.ok ? sprintf(__('Connected (%1$s, %2$s ms)', 'open-mcp'), res.http_code, res.duration_ms) : sprintf(__('Test failed: %s', 'open-mcp'), res.error || __('Unknown error', 'open-mcp')));
 			});
 		});
 
@@ -361,20 +378,20 @@
 				if (res.ok) {
 					state.models = res.models;
 					renderModels();
-					toast(`Default model set to ${m.label}.`);
+					toast(sprintf(__('Default model set to %s.', 'open-mcp'), m.label));
 				}
 			});
 		});
 
 		list.querySelectorAll('.omcp-mod-del').forEach((btn) => {
 			btn.addEventListener('click', async () => {
-				if (!confirm('Remove this AI model configuration?')) return;
+				if (!confirm(__('Remove this AI model configuration?', 'open-mcp'))) return;
 				const res = await api(`/admin/models/${btn.dataset.id}`, 'DELETE');
 				if (res.ok) {
 					state.models = res.models;
 					renderModels();
 					renderDashboard();
-					toast('Model removed.');
+					toast(__('Model removed.', 'open-mcp'));
 				}
 			});
 		});
@@ -466,7 +483,7 @@
 
 		const container = document.getElementById('omcp-edits-list');
 		if (!edits.length) {
-			container.innerHTML = '<p class="description">No proposed or applied MCP edits recorded yet.</p>';
+			container.innerHTML = '<p class="description">' + esc(__('No proposed or applied MCP edits recorded yet.', 'open-mcp')) + '</p>';
 			return;
 		}
 
@@ -501,8 +518,13 @@
 
 		container.querySelectorAll('.omcp-edit-act').forEach((btn) => {
 			btn.addEventListener('click', async () => {
-				const res = await api(`/admin/edits/${btn.dataset.id}/${btn.dataset.act}`, 'POST');
-				toast(res.ok ? `Edit #${btn.dataset.id}: ${btn.dataset.act} succeeded.` : res.error || 'Action failed');
+				let res = await api(`/admin/edits/${btn.dataset.id}/${btn.dataset.act}`, 'POST');
+				if (!res.ok && res.conflict) {
+					if (confirm(res.error + '\n\n' + __('Overwrite the current content anyway?', 'open-mcp'))) {
+						res = await api(`/admin/edits/${btn.dataset.id}/${btn.dataset.act}`, 'POST', { force: true });
+					}
+				}
+				toast(res.ok ? sprintf(__('Edit #%1$s: %2$s succeeded.', 'open-mcp'), btn.dataset.id, btn.dataset.act) : res.error || __('Action failed', 'open-mcp'));
 				loadEdits();
 			});
 		});
@@ -522,19 +544,19 @@
 					<div class="omcp-row-between">
 						<div>
 							<strong>${esc(w.name)}</strong>
-							<div style="font-size:12px;color:#6b7280;">${esc(w.description || 'No description')} &bull; ${(w.items || []).length} pinned items &bull; ${(w.notes || []).length} notes</div>
+							<div style="font-size:12px;color:#6b7280;">${esc(w.description || __('No description', 'open-mcp'))} &bull; ${(w.items || []).length} pinned items &bull; ${(w.notes || []).length} notes</div>
 						</div>
 						<button class="button omcp-ws-snap" data-id="${w.id}">Snapshot</button>
 					</div>
 				</div>`
 					)
 					.join('')
-			: '<p class="description">No workspaces created yet.</p>';
+			: '<p class="description">' + esc(__('No workspaces created yet.', 'open-mcp')) + '</p>';
 
 		wsEl.querySelectorAll('.omcp-ws-snap').forEach((btn) => {
 			btn.addEventListener('click', async () => {
 				const res = await api(`/admin/workspaces/${btn.dataset.id}/snapshot`, 'POST', { label: 'Workspace Snapshot' });
-				toast(res.ok ? 'Snapshot created.' : res.error || 'Failed');
+				toast(res.ok ? __('Snapshot created.', 'open-mcp') : res.error || __('Failed', 'open-mcp'));
 				loadWorkspaces();
 			});
 		});
@@ -555,13 +577,13 @@
 				</div>`
 					)
 					.join('')
-			: '<p class="description">No snapshots yet.</p>';
+			: '<p class="description">' + esc(__('No snapshots yet.', 'open-mcp')) + '</p>';
 
 		snapEl.querySelectorAll('.omcp-snap-restore').forEach((btn) => {
 			btn.addEventListener('click', async () => {
-				if (!confirm('Restore posts, Elementor layouts, and custom CSS from snapshot #' + btn.dataset.id + '?')) return;
+				if (!confirm(sprintf(__('Restore posts, Elementor layouts, and custom CSS from snapshot #%s? Current content will be overwritten.', 'open-mcp'), btn.dataset.id))) return;
 				const res = await api(`/admin/snapshots/${btn.dataset.id}/restore`, 'POST');
-				toast(res.ok ? 'Snapshot restored.' : res.error || 'Restore failed');
+				toast(res.ok ? __('Snapshot restored.', 'open-mcp') : res.error || __('Restore failed', 'open-mcp'));
 			});
 		});
 	}
@@ -578,12 +600,13 @@
 					<td>${esc(r.created_at)}</td>
 					<td><code>${esc(r.tool_name)}</code></td>
 					<td><strong>${esc(r.status)}</strong></td>
+					<td><code>${esc(r.client || '')}</code></td>
 					<td>${esc(r.duration_ms)} ms</td>
 					<td><code>${esc((r.request_args || '').slice(0, 120))}</code></td>
 				</tr>`
 					)
 					.join('')
-			: '<tr><td colspan="5">No audit logs recorded yet.</td></tr>';
+			: '<tr><td colspan="6">' + esc(__('No audit logs recorded yet.', 'open-mcp')) + '</td></tr>';
 	}
 
 	async function boot() {
@@ -599,52 +622,75 @@
 
 		document.getElementById('omcp-copy-endpoint').addEventListener('click', () => {
 			navigator.clipboard.writeText(document.getElementById('omcp-endpoint').value);
-			toast('Endpoint URL copied.');
+			toast(__('Endpoint URL copied.', 'open-mcp'));
 		});
 		document.getElementById('omcp-copy-token').addEventListener('click', () => {
-			navigator.clipboard.writeText(document.getElementById('omcp-token').value);
-			toast('Master Bearer token copied.');
+			if (!freshMasterToken) {
+				toast(__('The master token is stored hashed and cannot be shown again. Click Rotate to create a new one.', 'open-mcp'));
+				return;
+			}
+			navigator.clipboard.writeText(freshMasterToken);
+			toast(__('Master Bearer token copied.', 'open-mcp'));
 		});
 		document.getElementById('omcp-copy-oauth-id').addEventListener('click', () => {
 			navigator.clipboard.writeText(document.getElementById('omcp-oauth-client-id').value);
-			toast('OAuth Client ID copied.');
+			toast(__('OAuth Client ID copied.', 'open-mcp'));
 		});
 		document.getElementById('omcp-copy-oauth-secret').addEventListener('click', () => {
-			navigator.clipboard.writeText(document.getElementById('omcp-oauth-client-secret').value);
-			toast('OAuth Client Secret copied.');
+			if (!freshOauthSecret) {
+				toast(__('The OAuth Client Secret is stored hashed and cannot be shown again. Click Rotate to create a new one.', 'open-mcp'));
+				return;
+			}
+			navigator.clipboard.writeText(freshOauthSecret);
+			toast(__('OAuth Client Secret copied.', 'open-mcp'));
 		});
 		document.getElementById('omcp-rotate-oauth-secret').addEventListener('click', async () => {
-			if (!confirm('Rotate the OAuth Client Secret?')) return;
+			if (!confirm(__('Rotate the OAuth Client Secret? Apps using the old secret must be updated.', 'open-mcp'))) return;
 			const res = await api('/admin/rotate-oauth-secret', 'POST');
 			state.oauth = res.oauth || {};
+			freshOauthSecret = state.oauth.client_secret || '';
 			renderDashboard();
-			toast('OAuth Client Secret rotated.');
+			toast(__('OAuth Client Secret rotated. Copy it now: it will be hidden after you leave this page.', 'open-mcp'));
 		});
 		document.getElementById('omcp-rotate-token').addEventListener('click', async () => {
-			if (!confirm('Rotate the master Bearer token?')) return;
+			if (!confirm(__('Rotate the master Bearer token? The old token stops working immediately.', 'open-mcp'))) return;
 			const res = await api('/admin/rotate-token', 'POST');
-			state.settings.bearer_token = res.bearer_token;
+			freshMasterToken = res.bearer_token || '';
+			if (res.settings) state.settings = res.settings;
 			renderDashboard();
-			toast('Master Bearer token rotated.');
+			toast(__('Master Bearer token rotated. Copy it now: it will be hidden after you leave this page.', 'open-mcp'));
 		});
 
 		document.getElementById('omcp-save-settings').addEventListener('click', async () => {
+			const dangerous = document.getElementById('set-dangerous').checked;
+			if (dangerous && !state.settings.allow_dangerous_tools && !confirm(__('Advanced tools let MCP clients run SQL SELECTs, change options and user meta, schedule cron hooks, and activate or deactivate plugins. Enable them?', 'open-mcp'))) {
+				return;
+			}
 			const res = await api('/admin/settings', 'POST', {
 				enabled: document.getElementById('set-enabled').checked,
 				require_approval: document.getElementById('set-require-approval').checked,
 				read_only_mode: document.getElementById('set-read-only').checked,
 				audit_logging: document.getElementById('set-audit-logging').checked,
 				allow_query_token: document.getElementById('set-query-token').checked,
+				allow_app_password: document.getElementById('set-app-password').checked,
+				allow_dangerous_tools: dangerous,
+				cors_origins: document.getElementById('set-cors').value,
+				oauth_static_redirect_uris: document.getElementById('set-oauth-redirects').value,
+				log_retention_days: parseInt(document.getElementById('set-log-days').value, 10) || 30,
 			});
+			if (!res.settings) {
+				toast(res.error || __('Settings could not be saved.', 'open-mcp'));
+				return;
+			}
 			state.settings = res.settings;
 			renderDashboard();
-			toast('Settings saved.');
+			toast(__('Settings saved.', 'open-mcp'));
 		});
 
 		// Add MCP Client
 		document.getElementById('cli-add-btn').addEventListener('click', async () => {
 			const name = document.getElementById('cli-name').value.trim();
-			if (!name) return toast('Enter a client name.');
+			if (!name) return toast(__('Enter a client name.', 'open-mcp'));
 			const res = await api('/admin/clients', 'POST', {
 				name,
 				type: document.getElementById('cli-type').value,
@@ -652,13 +698,14 @@
 				enabled: true,
 			});
 			if (res.ok) {
+				if (res.client && res.client.token) freshClientTokens[res.client.id] = res.client.token;
 				state.clients = res.clients;
 				document.getElementById('cli-name').value = '';
 				renderClients();
 				renderDashboard();
-				toast(`Added client "${name}".`);
+				toast(sprintf(__('Added client "%s". Copy its token now: it will be hidden after you leave this page.', 'open-mcp'), name));
 			} else {
-				toast(res.error || 'Failed to add client.');
+				toast(res.error || __('Failed to add client.', 'open-mcp'));
 			}
 		});
 
@@ -681,7 +728,7 @@
 			const endpoint = document.getElementById('mod-endpoint').value.trim();
 			const api_key = document.getElementById('mod-api-key').value.trim();
 			const is_default = document.getElementById('mod-is-default').checked;
-			if (!label) return toast('Enter a display name for the model.');
+			if (!label) return toast(__('Enter a display name for the model.', 'open-mcp'));
 			const res = await api('/admin/models', 'POST', { label, provider, model_id, endpoint, api_key, is_default });
 			if (res.ok) {
 				state.models = res.models;
@@ -691,9 +738,9 @@
 				document.getElementById('mod-is-default').checked = false;
 				renderModels();
 				renderDashboard();
-				toast(`Added model "${label}".`);
+				toast(sprintf(__('Added model "%s".', 'open-mcp'), label));
 			} else {
-				toast(res.error || 'Failed to add model.');
+				toast(res.error || __('Failed to add model.', 'open-mcp'));
 			}
 		});
 
@@ -707,7 +754,7 @@
 			renderDashboard();
 			renderModules();
 			renderPlaygroundTools(document.getElementById('pg-search').value);
-			toast('Module settings saved.');
+			toast(__('Module settings saved.', 'open-mcp'));
 		});
 
 		document.getElementById('pg-search').addEventListener('input', (e) => {
@@ -716,14 +763,14 @@
 
 		document.getElementById('pg-run-tool').addEventListener('click', async () => {
 			if (!selectedTool) {
-				toast('Select a tool first.');
+				toast(__('Select a tool first.', 'open-mcp'));
 				return;
 			}
 			let parsed = {};
 			try {
 				parsed = JSON.parse(document.getElementById('pg-args').value || '{}');
 			} catch (err) {
-				toast('Invalid JSON arguments.');
+				toast(__('Invalid JSON arguments.', 'open-mcp'));
 				return;
 			}
 			document.getElementById('pg-output').textContent = 'Running...';
@@ -746,7 +793,7 @@
 		}
 
 		document.getElementById('pg-rpc-init').addEventListener('click', () => {
-			runRawRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+			runRawRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Open MCP Playground', version: cfg.version || '' } } });
 		});
 
 		document.getElementById('pg-rpc-list').addEventListener('click', () => {
@@ -760,7 +807,7 @@
 				state.connections = res.connections || [];
 				renderConnections();
 				renderDashboard();
-				toast('Connection status refreshed.');
+				toast(__('Connection status refreshed.', 'open-mcp'));
 			});
 		}
 		document.getElementById('omcp-refresh-connections').addEventListener('click', async () => {
@@ -768,34 +815,35 @@
 			state.connections = res.connections || [];
 			renderConnections();
 			renderDashboard();
-			toast('Connection status refreshed.');
+			toast(__('Connection status refreshed.', 'open-mcp'));
 		});
 		document.getElementById('omcp-refresh-edits').addEventListener('click', loadEdits);
 		document.getElementById('omcp-refresh-logs').addEventListener('click', loadLogs);
 		document.getElementById('omcp-clear-logs').addEventListener('click', async () => {
+			if (!confirm(__('Delete all audit log entries? This cannot be undone.', 'open-mcp'))) return;
 			await api('/admin/logs', 'DELETE');
 			loadLogs();
-			toast('Audit logs cleared.');
+			toast(__('Audit logs cleared.', 'open-mcp'));
 		});
 
 		document.getElementById('ws-create-btn').addEventListener('click', async () => {
 			const name = document.getElementById('ws-name').value.trim();
 			const description = document.getElementById('ws-desc').value.trim();
-			if (!name) return toast('Enter a workspace name.');
+			if (!name) return toast(__('Enter a workspace name.', 'open-mcp'));
 			const res = await api('/admin/workspaces', 'POST', { name, description });
 			if (res.ok) {
 				document.getElementById('ws-name').value = '';
 				document.getElementById('ws-desc').value = '';
-				toast('Workspace created.');
+				toast(__('Workspace created.', 'open-mcp'));
 				loadWorkspaces();
 			} else {
-				toast(res.error || 'Error creating workspace.');
+				toast(res.error || __('Error creating workspace.', 'open-mcp'));
 			}
 		});
 
 		document.getElementById('ws-quick-snapshot').addEventListener('click', async () => {
 			const res = await api('/admin/workspaces/0/snapshot', 'POST', { label: 'Quick Site Snapshot' });
-			toast(res.ok ? 'Site snapshot saved.' : res.error || 'Snapshot failed');
+			toast(res.ok ? __('Site snapshot saved.', 'open-mcp') : res.error || __('Snapshot failed', 'open-mcp'));
 			loadWorkspaces();
 		});
 	}

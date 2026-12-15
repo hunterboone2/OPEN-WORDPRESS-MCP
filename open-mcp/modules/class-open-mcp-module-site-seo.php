@@ -32,14 +32,20 @@ class Open_MCP_Module_Site_SEO {
 				'name'        => 'site_get_info',
 				'description' => 'Get comprehensive WordPress site metadata, versions, URLs, and environment info.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'site_get_info' ),
 			),
 			array(
 				'name'        => 'site_health_summary',
 				'description' => 'Check PHP memory limit, upload limit, SSL status, debug mode, and permalink structure.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'health_summary' ),
 			),
 			array(
@@ -56,16 +62,24 @@ class Open_MCP_Module_Site_SEO {
 				'name'        => 'site_flush_rewrites',
 				'description' => 'Flush WordPress permalink rewrite rules.',
 				'read_only'   => false,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'flush_rewrites' ),
 			),
 			array(
 				'name'        => 'site_get_debug_log',
 				'description' => 'Tail the last N lines of wp-content/debug.log if present.',
-				'read_only'   => true,
+				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'lines' => array( 'type' => 'integer', 'default' => 50 ) ),
+					'properties' => array(
+						'lines' => array(
+							'type'    => 'integer',
+							'default' => 50,
+						),
+					),
 				),
 				'callback'    => array( $this, 'get_debug_log' ),
 			),
@@ -111,7 +125,12 @@ class Open_MCP_Module_Site_SEO {
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'limit' => array( 'type' => 'integer', 'default' => 30 ) ),
+					'properties' => array(
+						'limit' => array(
+							'type'    => 'integer',
+							'default' => 30,
+						),
+					),
 				),
 				'callback'    => array( $this, 'audit_missing_meta' ),
 			),
@@ -121,7 +140,12 @@ class Open_MCP_Module_Site_SEO {
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'limit' => array( 'type' => 'integer', 'default' => 30 ) ),
+					'properties' => array(
+						'limit' => array(
+							'type'    => 'integer',
+							'default' => 30,
+						),
+					),
 				),
 				'callback'    => array( $this, 'audit_missing_alt' ),
 			),
@@ -131,7 +155,12 @@ class Open_MCP_Module_Site_SEO {
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'limit' => array( 'type' => 'integer', 'default' => 50 ) ),
+					'properties' => array(
+						'limit' => array(
+							'type'    => 'integer',
+							'default' => 50,
+						),
+					),
 				),
 				'callback'    => array( $this, 'sitemap_preview' ),
 			),
@@ -204,15 +233,29 @@ class Open_MCP_Module_Site_SEO {
 	}
 
 	public function get_debug_log( $args ) {
-		$path = WP_CONTENT_DIR . '/debug.log';
+		$path = ( defined( 'WP_DEBUG_LOG' ) && is_string( WP_DEBUG_LOG ) ) ? WP_DEBUG_LOG : WP_CONTENT_DIR . '/debug.log';
 		if ( ! file_exists( $path ) || ! is_readable( $path ) ) {
-			return array( 'exists' => false, 'lines' => array() );
+			return array(
+				'exists' => false,
+				'lines'  => array(),
+			);
 		}
 		$count = min( 200, max( 1, isset( $args['lines'] ) ? absint( $args['lines'] ) : 50 ) );
-		$lines = file( $path, FILE_IGNORE_NEW_LINES );
+
+		// Read only the tail of the file so large logs don't exhaust memory.
+		$size  = (int) filesize( $path );
+		$chunk = min( $size, 256 * 1024 );
+		$file  = new SplFileObject( $path, 'r' );
+		$file->fseek( max( 0, $size - $chunk ) );
+		$data  = (string) $file->fread( max( 1, $chunk ) );
+		$lines = preg_split( '/\r\n|\n|\r/', rtrim( $data ) );
+		if ( $size > $chunk ) {
+			array_shift( $lines ); // First line is probably partial.
+		}
 		return array(
-			'exists' => true,
-			'lines'  => array_slice( is_array( $lines ) ? $lines : array(), -$count ),
+			'exists'     => true,
+			'size_bytes' => $size,
+			'lines'      => array_slice( (array) $lines, -$count ),
 		);
 	}
 
@@ -230,22 +273,25 @@ class Open_MCP_Module_Site_SEO {
 				)
 			);
 		}
-		return array( 'count' => count( $routes ), 'routes' => array_slice( $routes, 0, 150 ) );
+		return array(
+			'count'  => count( $routes ),
+			'routes' => array_slice( $routes, 0, 150 ),
+		);
 	}
 
 	public function seo_get_meta( $args ) {
 		$id = absint( $args['post_id'] );
 		return array(
-			'post_id'     => $id,
-			'yoast'       => array(
+			'post_id'   => $id,
+			'yoast'     => array(
 				'title'       => get_post_meta( $id, '_yoast_wpseo_title', true ),
 				'description' => get_post_meta( $id, '_yoast_wpseo_metadesc', true ),
 			),
-			'rank_math'   => array(
+			'rank_math' => array(
 				'title'       => get_post_meta( $id, 'rank_math_title', true ),
 				'description' => get_post_meta( $id, 'rank_math_description', true ),
 			),
-			'open_mcp'    => array(
+			'open_mcp'  => array(
 				'title'       => get_post_meta( $id, '_open_mcp_seo_title', true ),
 				'description' => get_post_meta( $id, '_open_mcp_seo_description', true ),
 			),
@@ -256,25 +302,28 @@ class Open_MCP_Module_Site_SEO {
 		$id = absint( $args['post_id'] );
 		if ( isset( $args['title'] ) ) {
 			$t = sanitize_text_field( (string) $args['title'] );
-			update_post_meta( $id, '_open_mcp_seo_title', $t );
+			update_post_meta( $id, '_open_mcp_seo_title', wp_slash( $t ) );
 			if ( defined( 'WPSEO_VERSION' ) ) {
-				update_post_meta( $id, '_yoast_wpseo_title', $t );
+				update_post_meta( $id, '_yoast_wpseo_title', wp_slash( $t ) );
 			}
 			if ( defined( 'RANK_MATH_VERSION' ) ) {
-				update_post_meta( $id, 'rank_math_title', $t );
+				update_post_meta( $id, 'rank_math_title', wp_slash( $t ) );
 			}
 		}
 		if ( isset( $args['description'] ) ) {
 			$d = sanitize_textarea_field( (string) $args['description'] );
-			update_post_meta( $id, '_open_mcp_seo_description', $d );
+			update_post_meta( $id, '_open_mcp_seo_description', wp_slash( $d ) );
 			if ( defined( 'WPSEO_VERSION' ) ) {
-				update_post_meta( $id, '_yoast_wpseo_metadesc', $d );
+				update_post_meta( $id, '_yoast_wpseo_metadesc', wp_slash( $d ) );
 			}
 			if ( defined( 'RANK_MATH_VERSION' ) ) {
-				update_post_meta( $id, 'rank_math_description', $d );
+				update_post_meta( $id, 'rank_math_description', wp_slash( $d ) );
 			}
 		}
-		return array( 'updated' => true, 'post_id' => $id );
+		return array(
+			'updated' => true,
+			'post_id' => $id,
+		);
 	}
 
 	public function audit_missing_meta( $args ) {
@@ -286,7 +335,7 @@ class Open_MCP_Module_Site_SEO {
 				'posts_per_page' => $limit,
 			)
 		);
-		$gaps = array();
+		$gaps  = array();
 		foreach ( $posts as $p ) {
 			$desc = get_post_meta( $p->ID, '_yoast_wpseo_metadesc', true );
 			if ( ! $desc ) {
@@ -297,12 +346,12 @@ class Open_MCP_Module_Site_SEO {
 			}
 			if ( empty( $desc ) || empty( $p->post_excerpt ) ) {
 				$gaps[] = array(
-					'id'               => $p->ID,
-					'title'            => $p->post_title,
-					'type'             => $p->post_type,
-					'missing_meta'     => empty( $desc ),
-					'missing_excerpt'  => empty( $p->post_excerpt ),
-					'url'              => get_permalink( $p->ID ),
+					'id'              => $p->ID,
+					'title'           => $p->post_title,
+					'type'            => $p->post_type,
+					'missing_meta'    => empty( $desc ),
+					'missing_excerpt' => empty( $p->post_excerpt ),
+					'url'             => get_permalink( $p->ID ),
 				);
 			}
 		}
@@ -310,8 +359,8 @@ class Open_MCP_Module_Site_SEO {
 	}
 
 	public function audit_missing_alt( $args ) {
-		$limit  = min( 100, max( 1, isset( $args['limit'] ) ? absint( $args['limit'] ) : 30 ) );
-		$images = get_posts(
+		$limit   = min( 100, max( 1, isset( $args['limit'] ) ? absint( $args['limit'] ) : 30 ) );
+		$images  = get_posts(
 			array(
 				'post_type'      => 'attachment',
 				'post_mime_type' => 'image',
@@ -355,17 +404,31 @@ class Open_MCP_Module_Site_SEO {
 	}
 
 	public function check_url_status( $args ) {
-		$url = esc_url_raw( (string) $args['url'] );
-		if ( strpos( $url, home_url() ) !== 0 ) {
-			return new WP_Error( 'same_origin_only', 'For security, only URLs belonging to this WordPress site can be checked.' );
+		$url  = esc_url_raw( (string) $args['url'] );
+		$home = wp_parse_url( home_url() );
+		$req  = wp_parse_url( $url );
+		$same = is_array( $req ) && is_array( $home )
+			&& isset( $req['host'], $home['host'], $req['scheme'] )
+			&& in_array( strtolower( $req['scheme'] ), array( 'http', 'https' ), true )
+			&& strtolower( $req['host'] ) === strtolower( $home['host'] )
+			&& ( $req['port'] ?? null ) === ( $home['port'] ?? null );
+		if ( ! $same ) {
+			return new WP_Error( 'same_origin_only', __( 'For security, only URLs on this WordPress site\'s own host can be checked.', 'open-mcp' ) );
 		}
-		$res = wp_remote_head( $url, array( 'timeout' => 5, 'redirection' => 3 ) );
+		$res = wp_safe_remote_head(
+			$url,
+			array(
+				'timeout'     => 5,
+				'redirection' => 0,
+			)
+		);
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
 		return array(
 			'url'         => $url,
 			'status_code' => wp_remote_retrieve_response_code( $res ),
+			'location'    => (string) wp_remote_retrieve_header( $res, 'location' ),
 		);
 	}
 }

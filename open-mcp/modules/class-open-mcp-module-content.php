@@ -35,13 +35,31 @@ class Open_MCP_Module_Content {
 				'inputSchema' => array(
 					'type'       => 'object',
 					'properties' => array(
-						'post_type'      => array( 'type' => 'string', 'default' => 'post' ),
-						'post_status'    => array( 'type' => 'string', 'default' => 'any' ),
-						'posts_per_page' => array( 'type' => 'integer', 'default' => 20 ),
-						'paged'          => array( 'type' => 'integer', 'default' => 1 ),
+						'post_type'      => array(
+							'type'    => 'string',
+							'default' => 'post',
+						),
+						'post_status'    => array(
+							'type'    => 'string',
+							'default' => 'any',
+						),
+						'posts_per_page' => array(
+							'type'    => 'integer',
+							'default' => 20,
+						),
+						'paged'          => array(
+							'type'    => 'integer',
+							'default' => 1,
+						),
 						'search'         => array( 'type' => 'string' ),
-						'orderby'        => array( 'type' => 'string', 'default' => 'date' ),
-						'order'          => array( 'type' => 'string', 'default' => 'DESC' ),
+						'orderby'        => array(
+							'type'    => 'string',
+							'default' => 'date',
+						),
+						'order'          => array(
+							'type'    => 'string',
+							'default' => 'DESC',
+						),
 					),
 				),
 				'callback'    => array( $this, 'list_posts' ),
@@ -55,7 +73,10 @@ class Open_MCP_Module_Content {
 					'properties' => array(
 						'post_id'   => array( 'type' => 'integer' ),
 						'slug'      => array( 'type' => 'string' ),
-						'post_type' => array( 'type' => 'string', 'default' => 'post' ),
+						'post_type' => array(
+							'type'    => 'string',
+							'default' => 'post',
+						),
 					),
 				),
 				'callback'    => array( $this, 'get_post' ),
@@ -69,10 +90,22 @@ class Open_MCP_Module_Content {
 					'required'   => array( 'title' ),
 					'properties' => array(
 						'title'       => array( 'type' => 'string' ),
-						'content'     => array( 'type' => 'string', 'default' => '' ),
-						'excerpt'     => array( 'type' => 'string', 'default' => '' ),
-						'post_type'   => array( 'type' => 'string', 'default' => 'post' ),
-						'post_status' => array( 'type' => 'string', 'default' => 'draft' ),
+						'content'     => array(
+							'type'    => 'string',
+							'default' => '',
+						),
+						'excerpt'     => array(
+							'type'    => 'string',
+							'default' => '',
+						),
+						'post_type'   => array(
+							'type'    => 'string',
+							'default' => 'post',
+						),
+						'post_status' => array(
+							'type'    => 'string',
+							'default' => 'draft',
+						),
 						'slug'        => array( 'type' => 'string' ),
 						'parent_id'   => array( 'type' => 'integer' ),
 						'meta'        => array( 'type' => 'object' ),
@@ -81,10 +114,11 @@ class Open_MCP_Module_Content {
 				'callback'    => array( $this, 'create_post' ),
 			),
 			array(
-				'name'        => 'wp_update_post',
-				'description' => 'Update a post or page. Respects Require Approval mode when enabled.',
-				'read_only'   => false,
-				'inputSchema' => array(
+				'name'           => 'wp_update_post',
+				'description'    => 'Update a post or page. Respects Require Approval mode when enabled.',
+				'read_only'      => false,
+				'approval_aware' => true,
+				'inputSchema'    => array(
 					'type'       => 'object',
 					'required'   => array( 'post_id' ),
 					'properties' => array(
@@ -97,7 +131,7 @@ class Open_MCP_Module_Content {
 						'summary'     => array( 'type' => 'string' ),
 					),
 				),
-				'callback'    => array( $this, 'update_post' ),
+				'callback'       => array( $this, 'update_post' ),
 			),
 			array(
 				'name'        => 'wp_delete_post',
@@ -157,7 +191,10 @@ class Open_MCP_Module_Content {
 					'required'   => array( 'query' ),
 					'properties' => array(
 						'query' => array( 'type' => 'string' ),
-						'limit' => array( 'type' => 'integer', 'default' => 20 ),
+						'limit' => array(
+							'type'    => 'integer',
+							'default' => 20,
+						),
 					),
 				),
 				'callback'    => array( $this, 'search_content' ),
@@ -166,7 +203,10 @@ class Open_MCP_Module_Content {
 				'name'        => 'wp_list_post_types',
 				'description' => 'List all registered WordPress post types and their capabilities.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'list_post_types' ),
 			),
 			array(
@@ -253,7 +293,10 @@ class Open_MCP_Module_Content {
 					'type'       => 'object',
 					'required'   => array( 'post_ids', 'post_status' ),
 					'properties' => array(
-						'post_ids'    => array( 'type' => 'array', 'items' => array( 'type' => 'integer' ) ),
+						'post_ids'    => array(
+							'type'  => 'array',
+							'items' => array( 'type' => 'integer' ),
+						),
 						'post_status' => array( 'type' => 'string' ),
 					),
 				),
@@ -265,7 +308,12 @@ class Open_MCP_Module_Content {
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'post_type' => array( 'type' => 'string', 'default' => 'post' ) ),
+					'properties' => array(
+						'post_type' => array(
+							'type'    => 'string',
+							'default' => 'post',
+						),
+					),
 				),
 				'callback'    => array( $this, 'count_posts' ),
 			),
@@ -374,7 +422,7 @@ class Open_MCP_Module_Content {
 	public function create_post( $args ) {
 		$data = array(
 			'post_title'   => sanitize_text_field( (string) $args['title'] ),
-			'post_content' => isset( $args['content'] ) ? wp_kses_post( (string) $args['content'] ) : '',
+			'post_content' => isset( $args['content'] ) ? (string) $args['content'] : '',
 			'post_excerpt' => isset( $args['excerpt'] ) ? sanitize_textarea_field( (string) $args['excerpt'] ) : '',
 			'post_type'    => ! empty( $args['post_type'] ) ? sanitize_key( $args['post_type'] ) : 'post',
 			'post_status'  => ! empty( $args['post_status'] ) ? sanitize_key( $args['post_status'] ) : 'draft',
@@ -386,13 +434,14 @@ class Open_MCP_Module_Content {
 			$data['post_parent'] = absint( $args['parent_id'] );
 		}
 
-		$id = wp_insert_post( $data, true );
+		// wp_insert_post() unslashes its input, so slash it to keep backslashes in block attributes intact.
+		$id = wp_insert_post( wp_slash( $data ), true );
 		if ( is_wp_error( $id ) ) {
 			return $id;
 		}
 		if ( ! empty( $args['meta'] ) && is_array( $args['meta'] ) ) {
 			foreach ( $args['meta'] as $k => $v ) {
-				update_post_meta( $id, sanitize_key( $k ), $v );
+				update_post_meta( $id, sanitize_key( $k ), wp_slash( $v ) );
 			}
 		}
 		return array(
@@ -423,9 +472,6 @@ class Open_MCP_Module_Content {
 			);
 		}
 
-		// Record automatic undo snapshot before updating.
-		Open_MCP_Module_Editor::record_applied_edit( $post, $args, isset( $args['summary'] ) ? (string) $args['summary'] : 'Direct update via wp_update_post' );
-
 		$update = array( 'ID' => $post_id );
 		if ( isset( $args['title'] ) ) {
 			$update['post_title'] = sanitize_text_field( (string) $args['title'] );
@@ -443,10 +489,15 @@ class Open_MCP_Module_Content {
 			$update['post_name'] = sanitize_title( (string) $args['slug'] );
 		}
 
-		$res = wp_update_post( $update, true );
+		// wp_update_post() unslashes its input, so slash it to keep backslashes intact.
+		$res = wp_update_post( wp_slash( $update ), true );
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
+
+		// Record the undo entry only after the update succeeded.
+		Open_MCP_Module_Editor::record_applied_edit( $post, $args, isset( $args['summary'] ) ? (string) $args['summary'] : 'Direct update via wp_update_post' );
+
 		return array(
 			'id'      => $post_id,
 			'updated' => true,
@@ -459,7 +510,10 @@ class Open_MCP_Module_Content {
 		if ( ! $res ) {
 			return new WP_Error( 'delete_failed', 'Failed to delete post.' );
 		}
-		return array( 'deleted' => true, 'post_id' => absint( $args['post_id'] ) );
+		return array(
+			'deleted' => true,
+			'post_id' => absint( $args['post_id'] ),
+		);
 	}
 
 	public function trash_post( $args ) {
@@ -467,7 +521,10 @@ class Open_MCP_Module_Content {
 		if ( ! $res ) {
 			return new WP_Error( 'trash_failed', 'Failed to trash post.' );
 		}
-		return array( 'trashed' => true, 'post_id' => absint( $args['post_id'] ) );
+		return array(
+			'trashed' => true,
+			'post_id' => absint( $args['post_id'] ),
+		);
 	}
 
 	public function restore_post( $args ) {
@@ -475,7 +532,10 @@ class Open_MCP_Module_Content {
 		if ( ! $res ) {
 			return new WP_Error( 'restore_failed', 'Failed to restore post.' );
 		}
-		return array( 'restored' => true, 'post_id' => absint( $args['post_id'] ) );
+		return array(
+			'restored' => true,
+			'post_id'  => absint( $args['post_id'] ),
+		);
 	}
 
 	public function duplicate_post( $args ) {
@@ -483,17 +543,15 @@ class Open_MCP_Module_Content {
 		if ( ! $orig ) {
 			return new WP_Error( 'not_found', 'Source post not found.' );
 		}
-		$new_id = wp_insert_post(
-			array(
-				'post_title'   => ! empty( $args['new_title'] ) ? sanitize_text_field( $args['new_title'] ) : $orig->post_title . ' (Copy)',
-				'post_content' => $orig->post_content,
-				'post_excerpt' => $orig->post_excerpt,
-				'post_type'    => $orig->post_type,
-				'post_status'  => 'draft',
-				'post_parent'  => $orig->post_parent,
-			),
-			true
+		$copy   = array(
+			'post_title'   => ! empty( $args['new_title'] ) ? sanitize_text_field( $args['new_title'] ) : $orig->post_title . ' (Copy)',
+			'post_content' => $orig->post_content,
+			'post_excerpt' => $orig->post_excerpt,
+			'post_type'    => $orig->post_type,
+			'post_status'  => 'draft',
+			'post_parent'  => $orig->post_parent,
 		);
+		$new_id = wp_insert_post( wp_slash( $copy ), true );
 		if ( is_wp_error( $new_id ) ) {
 			return $new_id;
 		}
@@ -503,10 +561,15 @@ class Open_MCP_Module_Content {
 				continue;
 			}
 			foreach ( $vals as $v ) {
-				add_post_meta( $new_id, $k, maybe_unserialize( $v ) );
+				// Meta functions unslash their input; slash it so JSON (e.g. _elementor_data) survives the copy.
+				add_post_meta( $new_id, $k, wp_slash( maybe_unserialize( $v ) ) );
 			}
 		}
-		return array( 'source_id' => $orig->ID, 'new_id' => $new_id, 'url' => get_permalink( $new_id ) );
+		return array(
+			'source_id' => $orig->ID,
+			'new_id'    => $new_id,
+			'url'       => get_permalink( $new_id ),
+		);
 	}
 
 	public function search_content( $args ) {
@@ -561,8 +624,12 @@ class Open_MCP_Module_Content {
 	}
 
 	public function set_post_meta( $args ) {
-		update_post_meta( absint( $args['post_id'] ), sanitize_text_field( (string) $args['key'] ), $args['value'] );
-		return array( 'updated' => true, 'post_id' => absint( $args['post_id'] ), 'key' => (string) $args['key'] );
+		update_post_meta( absint( $args['post_id'] ), sanitize_text_field( (string) $args['key'] ), wp_slash( $args['value'] ) );
+		return array(
+			'updated' => true,
+			'post_id' => absint( $args['post_id'] ),
+			'key'     => (string) $args['key'],
+		);
 	}
 
 	public function delete_post_meta( $args ) {
@@ -611,12 +678,21 @@ class Open_MCP_Module_Content {
 		$status  = sanitize_key( (string) $args['post_status'] );
 		$updated = array();
 		foreach ( $ids as $id ) {
-			$res = wp_update_post( array( 'ID' => $id, 'post_status' => $status ), true );
+			$res = wp_update_post(
+				array(
+					'ID'          => $id,
+					'post_status' => $status,
+				),
+				true
+			);
 			if ( ! is_wp_error( $res ) ) {
 				$updated[] = $id;
 			}
 		}
-		return array( 'updated_ids' => $updated, 'status' => $status );
+		return array(
+			'updated_ids' => $updated,
+			'status'      => $status,
+		);
 	}
 
 	public function count_posts( $args ) {
@@ -648,6 +724,10 @@ class Open_MCP_Module_Content {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'scheduled' => true, 'post_id' => $post_id, 'publish_date' => $date );
+		return array(
+			'scheduled'    => true,
+			'post_id'      => $post_id,
+			'publish_date' => $date,
+		);
 	}
 }

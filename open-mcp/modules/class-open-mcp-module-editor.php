@@ -53,27 +53,35 @@ class Open_MCP_Module_Editor {
 				'callback'    => array( $this, 'get_block_tree' ),
 			),
 			array(
-				'name'        => 'editor_insert_block',
-				'description' => 'Insert a Gutenberg block at a specific index (or append) on a post/page.',
-				'read_only'   => false,
-				'inputSchema' => array(
+				'name'           => 'editor_insert_block',
+				'description'    => 'Insert a Gutenberg block at a specific index (or append) on a post/page.',
+				'read_only'      => false,
+				'approval_aware' => true,
+				'inputSchema'    => array(
 					'type'       => 'object',
 					'required'   => array( 'post_id', 'block_name' ),
 					'properties' => array(
 						'post_id'    => array( 'type' => 'integer' ),
-						'block_name' => array( 'type' => 'string', 'description' => 'e.g. core/paragraph, core/heading' ),
+						'block_name' => array(
+							'type'        => 'string',
+							'description' => 'e.g. core/paragraph, core/heading',
+						),
 						'attrs'      => array( 'type' => 'object' ),
 						'inner_html' => array( 'type' => 'string' ),
-						'position'   => array( 'type' => 'integer', 'description' => '0-based index; omit to append' ),
+						'position'   => array(
+							'type'        => 'integer',
+							'description' => '0-based index; omit to append',
+						),
 					),
 				),
-				'callback'    => array( $this, 'insert_block' ),
+				'callback'       => array( $this, 'insert_block' ),
 			),
 			array(
-				'name'        => 'editor_update_block',
-				'description' => 'Update attributes or inner HTML of a top-level block by index.',
-				'read_only'   => false,
-				'inputSchema' => array(
+				'name'           => 'editor_update_block',
+				'description'    => 'Update attributes or inner HTML of a top-level block by index.',
+				'read_only'      => false,
+				'approval_aware' => true,
+				'inputSchema'    => array(
 					'type'       => 'object',
 					'required'   => array( 'post_id', 'block_index' ),
 					'properties' => array(
@@ -83,13 +91,14 @@ class Open_MCP_Module_Editor {
 						'inner_html'  => array( 'type' => 'string' ),
 					),
 				),
-				'callback'    => array( $this, 'update_block' ),
+				'callback'       => array( $this, 'update_block' ),
 			),
 			array(
-				'name'        => 'editor_delete_block',
-				'description' => 'Remove a top-level Gutenberg block at a given index.',
-				'read_only'   => false,
-				'inputSchema' => array(
+				'name'           => 'editor_delete_block',
+				'description'    => 'Remove a top-level Gutenberg block at a given index.',
+				'read_only'      => false,
+				'approval_aware' => true,
+				'inputSchema'    => array(
 					'type'       => 'object',
 					'required'   => array( 'post_id', 'block_index' ),
 					'properties' => array(
@@ -97,13 +106,14 @@ class Open_MCP_Module_Editor {
 						'block_index' => array( 'type' => 'integer' ),
 					),
 				),
-				'callback'    => array( $this, 'delete_block' ),
+				'callback'       => array( $this, 'delete_block' ),
 			),
 			array(
-				'name'        => 'editor_move_block',
-				'description' => 'Move a top-level Gutenberg block from one index to another.',
-				'read_only'   => false,
-				'inputSchema' => array(
+				'name'           => 'editor_move_block',
+				'description'    => 'Move a top-level Gutenberg block from one index to another.',
+				'read_only'      => false,
+				'approval_aware' => true,
+				'inputSchema'    => array(
 					'type'       => 'object',
 					'required'   => array( 'post_id', 'from_index', 'to_index' ),
 					'properties' => array(
@@ -112,13 +122,14 @@ class Open_MCP_Module_Editor {
 						'to_index'   => array( 'type' => 'integer' ),
 					),
 				),
-				'callback'    => array( $this, 'move_block' ),
+				'callback'       => array( $this, 'move_block' ),
 			),
 			array(
-				'name'        => 'editor_replace_block_text',
-				'description' => 'Find and replace text inside a post while preserving Gutenberg block structure.',
-				'read_only'   => false,
-				'inputSchema' => array(
+				'name'           => 'editor_replace_block_text',
+				'description'    => 'Find and replace text inside a post while preserving Gutenberg block structure.',
+				'read_only'      => false,
+				'approval_aware' => true,
+				'inputSchema'    => array(
 					'type'       => 'object',
 					'required'   => array( 'post_id', 'search', 'replace' ),
 					'properties' => array(
@@ -127,7 +138,7 @@ class Open_MCP_Module_Editor {
 						'replace' => array( 'type' => 'string' ),
 					),
 				),
-				'callback'    => array( $this, 'replace_block_text' ),
+				'callback'       => array( $this, 'replace_block_text' ),
 			),
 			array(
 				'name'        => 'editor_render_blocks',
@@ -156,14 +167,18 @@ class Open_MCP_Module_Editor {
 				'name'        => 'editor_list_patterns',
 				'description' => 'List registered Gutenberg block patterns.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'list_patterns' ),
 			),
 			array(
-				'name'        => 'editor_propose_edit',
-				'description' => 'Stage a proposed post/page edit in the Web Editor Approval Queue for human review.',
-				'read_only'   => false,
-				'inputSchema' => array(
+				'name'           => 'editor_propose_edit',
+				'description'    => 'Stage a proposed post/page edit in the Web Editor Approval Queue for human review.',
+				'read_only'      => false,
+				'approval_aware' => true,
+				'inputSchema'    => array(
 					'type'       => 'object',
 					'required'   => array( 'post_id' ),
 					'properties' => array(
@@ -175,7 +190,7 @@ class Open_MCP_Module_Editor {
 						'summary'     => array( 'type' => 'string' ),
 					),
 				),
-				'callback'    => array( $this, 'propose_edit' ),
+				'callback'       => array( $this, 'propose_edit' ),
 			),
 			array(
 				'name'        => 'editor_list_pending_edits',
@@ -184,7 +199,10 @@ class Open_MCP_Module_Editor {
 				'inputSchema' => array(
 					'type'       => 'object',
 					'properties' => array(
-						'status' => array( 'type' => 'string', 'default' => 'pending' ),
+						'status' => array(
+							'type'    => 'string',
+							'default' => 'pending',
+						),
 					),
 				),
 				'callback'    => array( $this, 'list_pending_edits' ),
@@ -202,12 +220,15 @@ class Open_MCP_Module_Editor {
 			),
 			array(
 				'name'        => 'editor_approve_edit',
-				'description' => 'Approve and apply a pending edit from the Web Editor queue.',
+				'description' => 'Approve and apply a pending edit from the Web Editor queue. Fails if the post changed after the edit was proposed unless force is true. Not available to MCP clients in Approval Mode.',
 				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
 					'required'   => array( 'edit_id' ),
-					'properties' => array( 'edit_id' => array( 'type' => 'integer' ) ),
+					'properties' => array(
+						'edit_id' => array( 'type' => 'integer' ),
+						'force'   => array( 'type' => 'boolean' ),
+					),
 				),
 				'callback'    => array( $this, 'approve_edit' ),
 			),
@@ -224,13 +245,14 @@ class Open_MCP_Module_Editor {
 			),
 			array(
 				'name'        => 'editor_undo_last_edit',
-				'description' => 'Undo/rollback an applied edit by edit_id (or the most recent applied edit for a post_id).',
+				'description' => 'Undo an applied edit by edit_id, or the most recent applied edit for a post_id (one of the two is required). Fails if the post changed after the edit unless force is true.',
 				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
 					'properties' => array(
 						'edit_id' => array( 'type' => 'integer' ),
 						'post_id' => array( 'type' => 'integer' ),
+						'force'   => array( 'type' => 'boolean' ),
 					),
 				),
 				'callback'    => array( $this, 'undo_last_edit' ),
@@ -250,21 +272,78 @@ class Open_MCP_Module_Editor {
 	 * @param array   $after   New fields.
 	 * @param string  $summary Description.
 	 */
-	public static function record_applied_edit( $post, $after, $summary = 'Direct MCP edit' ) {
-		global $wpdb;
-		$table  = $wpdb->prefix . 'open_mcp_edits';
-		$before = array(
+	/**
+	 * Snapshot the editable fields of a post.
+	 *
+	 * @param WP_Post $post Post.
+	 * @return array
+	 */
+	public static function snapshot_post( $post ) {
+		return array(
 			'title'       => $post->post_title,
 			'content'     => $post->post_content,
 			'excerpt'     => $post->post_excerpt,
 			'post_status' => $post->post_status,
 		);
-		$merged = array(
-			'title'       => isset( $after['title'] ) ? (string) $after['title'] : $post->post_title,
-			'content'     => isset( $after['content'] ) ? (string) $after['content'] : $post->post_content,
-			'excerpt'     => isset( $after['excerpt'] ) ? (string) $after['excerpt'] : $post->post_excerpt,
-			'post_status' => isset( $after['post_status'] ) ? (string) $after['post_status'] : $post->post_status,
+	}
+
+	/**
+	 * Whether the post still matches a stored snapshot.
+	 *
+	 * @param int   $post_id  Post ID.
+	 * @param array $snapshot Snapshot from snapshot_post().
+	 * @return bool
+	 */
+	private static function post_matches( $post_id, $snapshot ) {
+		clean_post_cache( $post_id );
+		$post = get_post( $post_id );
+		if ( ! $post || ! is_array( $snapshot ) ) {
+			return false;
+		}
+		foreach ( self::snapshot_post( $post ) as $key => $value ) {
+			if ( array_key_exists( $key, $snapshot ) && (string) $snapshot[ $key ] !== (string) $value ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Apply a snapshot to a post (with slashing, since wp_update_post() unslashes).
+	 *
+	 * @param int   $post_id  Post ID.
+	 * @param array $snapshot Snapshot.
+	 * @return int|WP_Error
+	 */
+	private static function apply_snapshot( $post_id, $snapshot ) {
+		$update = array( 'ID' => (int) $post_id );
+		$map    = array(
+			'title'       => 'post_title',
+			'content'     => 'post_content',
+			'excerpt'     => 'post_excerpt',
+			'post_status' => 'post_status',
 		);
+		foreach ( $map as $key => $field ) {
+			if ( isset( $snapshot[ $key ] ) ) {
+				$update[ $field ] = (string) $snapshot[ $key ];
+			}
+		}
+		return wp_update_post( wp_slash( $update ), true );
+	}
+
+	/**
+	 * Record an applied (direct) edit for undo. Call after the update succeeded.
+	 *
+	 * @param WP_Post $post    Post as it was BEFORE the update.
+	 * @param array   $after   Requested changes (unused; the stored state is re-read).
+	 * @param string  $summary Summary.
+	 */
+	public static function record_applied_edit( $post, $after, $summary = 'Direct MCP edit' ) {
+		global $wpdb;
+		$table = $wpdb->prefix . 'open_mcp_edits';
+		clean_post_cache( $post->ID );
+		$current = get_post( $post->ID );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
 		$wpdb->insert(
 			$table,
 			array(
@@ -272,8 +351,8 @@ class Open_MCP_Module_Editor {
 				'action_type' => 'direct_update',
 				'status'      => 'applied',
 				'summary'     => sanitize_text_field( $summary ),
-				'before_data' => wp_json_encode( $before ),
-				'after_data'  => wp_json_encode( $merged ),
+				'before_data' => wp_json_encode( self::snapshot_post( $post ) ),
+				'after_data'  => wp_json_encode( $current ? self::snapshot_post( $current ) : array() ),
 				'proposed_by' => 'mcp',
 				'reviewed_by' => get_current_user_id(),
 				'created_at'  => current_time( 'mysql' ),
@@ -293,18 +372,24 @@ class Open_MCP_Module_Editor {
 				)
 			);
 		}
-		self::record_applied_edit( $post, array( 'content' => $new_content ), $summary );
 		$res = wp_update_post(
-			array(
-				'ID'           => $post->ID,
-				'post_content' => $new_content,
+			wp_slash(
+				array(
+					'ID'           => $post->ID,
+					'post_content' => $new_content,
+				)
 			),
 			true
 		);
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'updated' => true, 'post_id' => $post->ID, 'summary' => $summary );
+		self::record_applied_edit( $post, array( 'content' => $new_content ), $summary );
+		return array(
+			'updated' => true,
+			'post_id' => $post->ID,
+			'summary' => $summary,
+		);
 	}
 
 	public function parse_blocks_tool( $args ) {
@@ -341,14 +426,14 @@ class Open_MCP_Module_Editor {
 				}
 			)
 		);
-		$tree = array();
+		$tree   = array();
 		foreach ( $blocks as $i => $b ) {
 			$tree[] = array(
-				'index'          => $i,
-				'blockName'      => $b['blockName'],
-				'attrs'          => $b['attrs'],
-				'preview'        => wp_trim_words( wp_strip_all_tags( $b['innerHTML'] ), 20 ),
-				'innerBlockCount'=> count( $b['innerBlocks'] ),
+				'index'           => $i,
+				'blockName'       => $b['blockName'],
+				'attrs'           => $b['attrs'],
+				'preview'         => wp_trim_words( wp_strip_all_tags( $b['innerHTML'] ), 20 ),
+				'innerBlockCount' => count( $b['innerBlocks'] ),
 			);
 		}
 		return array(
@@ -372,8 +457,8 @@ class Open_MCP_Module_Editor {
 				}
 			)
 		);
-		$html = isset( $args['inner_html'] ) ? (string) $args['inner_html'] : '';
-		$new  = array(
+		$html   = isset( $args['inner_html'] ) ? (string) $args['inner_html'] : '';
+		$new    = array(
 			'blockName'    => sanitize_text_field( (string) $args['block_name'] ),
 			'attrs'        => isset( $args['attrs'] ) && is_array( $args['attrs'] ) ? $args['attrs'] : array(),
 			'innerBlocks'  => array(),
@@ -402,7 +487,7 @@ class Open_MCP_Module_Editor {
 				}
 			)
 		);
-		$idx = (int) $args['block_index'];
+		$idx    = (int) $args['block_index'];
 		if ( ! isset( $blocks[ $idx ] ) ) {
 			return new WP_Error( 'invalid_index', 'Block index out of range.' );
 		}
@@ -430,7 +515,7 @@ class Open_MCP_Module_Editor {
 				}
 			)
 		);
-		$idx = (int) $args['block_index'];
+		$idx    = (int) $args['block_index'];
 		if ( ! isset( $blocks[ $idx ] ) ) {
 			return new WP_Error( 'invalid_index', 'Block index out of range.' );
 		}
@@ -451,8 +536,8 @@ class Open_MCP_Module_Editor {
 				}
 			)
 		);
-		$from = (int) $args['from_index'];
-		$to   = (int) $args['to_index'];
+		$from   = (int) $args['from_index'];
+		$to     = (int) $args['to_index'];
 		if ( ! isset( $blocks[ $from ] ) ) {
 			return new WP_Error( 'invalid_index', 'from_index out of range.' );
 		}
@@ -469,7 +554,10 @@ class Open_MCP_Module_Editor {
 		$count       = 0;
 		$new_content = str_replace( (string) $args['search'], (string) $args['replace'], $post->post_content, $count );
 		if ( 0 === $count ) {
-			return array( 'updated' => false, 'replacements' => 0 );
+			return array(
+				'updated'      => false,
+				'replacements' => 0,
+			);
 		}
 		$res = $this->save_post_content_safely( $post, $new_content, sprintf( 'Replaced %d occurrence(s)', $count ) );
 		if ( is_array( $res ) ) {
@@ -531,13 +619,8 @@ class Open_MCP_Module_Editor {
 		if ( ! $post ) {
 			return new WP_Error( 'not_found', 'Post not found.' );
 		}
-		$before = array(
-			'title'       => $post->post_title,
-			'content'     => $post->post_content,
-			'excerpt'     => $post->post_excerpt,
-			'post_status' => $post->post_status,
-		);
-		$after = array(
+		$before = self::snapshot_post( $post );
+		$after  = array(
 			'title'       => isset( $args['title'] ) ? (string) $args['title'] : $post->post_title,
 			'content'     => isset( $args['content'] ) ? (string) $args['content'] : $post->post_content,
 			'excerpt'     => isset( $args['excerpt'] ) ? (string) $args['excerpt'] : $post->post_excerpt,
@@ -574,15 +657,17 @@ class Open_MCP_Module_Editor {
 		$table  = $wpdb->prefix . 'open_mcp_edits';
 		$status = ! empty( $args['status'] ) ? sanitize_key( $args['status'] ) : 'pending';
 		if ( 'all' === $status ) {
-			return $wpdb->get_results( "SELECT id, post_id, action_type, status, summary, created_at FROM {$table} ORDER BY id DESC LIMIT 50", ARRAY_A );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			return $wpdb->get_results( $wpdb->prepare( 'SELECT id, post_id, action_type, status, summary, created_at FROM %i ORDER BY id DESC LIMIT 50', $table ), ARRAY_A );
 		}
-		return $wpdb->get_results( $wpdb->prepare( "SELECT id, post_id, action_type, status, summary, created_at FROM {$table} WHERE status = %s ORDER BY id DESC LIMIT 50", $status ), ARRAY_A );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->get_results( $wpdb->prepare( 'SELECT id, post_id, action_type, status, summary, created_at FROM %i WHERE status = %s ORDER BY id DESC LIMIT 50', $table, $status ), ARRAY_A );
 	}
 
 	public function get_pending_edit( $args ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_edits';
-		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", absint( $args['edit_id'] ) ), ARRAY_A );
+		$row   = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $table, absint( $args['edit_id'] ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		if ( ! $row ) {
 			return new WP_Error( 'not_found', 'Edit queue item not found.' );
 		}
@@ -591,90 +676,124 @@ class Open_MCP_Module_Editor {
 		return $row;
 	}
 
-	public function approve_edit( $args ) {
+	/**
+	 * Load an edit row.
+	 *
+	 * @param int $id Edit ID.
+	 * @return array|null
+	 */
+	private function get_edit_row( $id ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_edits';
-		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", absint( $args['edit_id'] ) ), ARRAY_A );
-		if ( ! $row ) {
-			return new WP_Error( 'not_found', 'Edit item not found.' );
-		}
-		$after = json_decode( (string) $row['after_data'], true );
-		$res   = wp_update_post(
-			array(
-				'ID'           => (int) $row['post_id'],
-				'post_title'   => isset( $after['title'] ) ? $after['title'] : '',
-				'post_content' => isset( $after['content'] ) ? $after['content'] : '',
-				'post_excerpt' => isset( $after['excerpt'] ) ? $after['excerpt'] : '',
-				'post_status'  => isset( $after['post_status'] ) ? $after['post_status'] : 'draft',
-			),
-			true
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $table, absint( $id ) ), ARRAY_A );
+	}
+
+	/**
+	 * Set an edit's status (and optionally its before snapshot).
+	 *
+	 * @param int        $id          Edit ID.
+	 * @param string     $status      New status.
+	 * @param array|null $before_data New before snapshot.
+	 */
+	private function set_edit_status( $id, $status, $before_data = null ) {
+		global $wpdb;
+		$data = array(
+			'status'      => $status,
+			'reviewed_by' => get_current_user_id(),
+			'updated_at'  => current_time( 'mysql' ),
 		);
+		if ( null !== $before_data ) {
+			$data['before_data'] = wp_json_encode( $before_data );
+		}
+		$wpdb->update( $wpdb->prefix . 'open_mcp_edits', $data, array( 'id' => absint( $id ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+
+	public function approve_edit( $args ) {
+		$row = $this->get_edit_row( $args['edit_id'] );
+		if ( ! $row ) {
+			return new WP_Error( 'not_found', __( 'Edit item not found.', 'open-mcp' ) );
+		}
+		if ( 'pending' !== $row['status'] ) {
+			/* translators: %s: current edit status. */
+			return new WP_Error( 'invalid_state', sprintf( __( 'Only pending edits can be approved (this one is %s).', 'open-mcp' ), $row['status'] ) );
+		}
+		$post = get_post( (int) $row['post_id'] );
+		if ( ! $post ) {
+			return new WP_Error( 'not_found', __( 'The post for this edit no longer exists.', 'open-mcp' ) );
+		}
+		$proposed_from = json_decode( (string) $row['before_data'], true );
+		if ( empty( $args['force'] ) && ! self::post_matches( $post->ID, $proposed_from ) ) {
+			return new WP_Error( 'open_mcp_edit_conflict', __( 'The post was changed after this edit was proposed. Review the current content, then approve with force to overwrite it.', 'open-mcp' ) );
+		}
+
+		// Undo must restore the state right before this approval, not the state at proposal time.
+		$before_now = self::snapshot_post( get_post( $post->ID ) );
+		$after      = json_decode( (string) $row['after_data'], true );
+		$res        = self::apply_snapshot( $post->ID, is_array( $after ) ? $after : array() );
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		$wpdb->update(
-			$table,
-			array(
-				'status'      => 'applied',
-				'reviewed_by' => get_current_user_id(),
-				'updated_at'  => current_time( 'mysql' ),
-			),
-			array( 'id' => (int) $row['id'] )
+		$this->set_edit_status( (int) $row['id'], 'applied', $before_now );
+		return array(
+			'approved' => true,
+			'edit_id'  => (int) $row['id'],
+			'post_id'  => (int) $row['post_id'],
 		);
-		return array( 'approved' => true, 'edit_id' => (int) $row['id'], 'post_id' => (int) $row['post_id'] );
 	}
 
 	public function reject_edit( $args ) {
-		global $wpdb;
-		$table = $wpdb->prefix . 'open_mcp_edits';
-		$id    = absint( $args['edit_id'] );
-		$wpdb->update(
-			$table,
-			array(
-				'status'      => 'rejected',
-				'reviewed_by' => get_current_user_id(),
-				'updated_at'  => current_time( 'mysql' ),
-			),
-			array( 'id' => $id )
+		$row = $this->get_edit_row( $args['edit_id'] );
+		if ( ! $row ) {
+			return new WP_Error( 'not_found', __( 'Edit item not found.', 'open-mcp' ) );
+		}
+		if ( 'pending' !== $row['status'] ) {
+			/* translators: %s: current edit status. */
+			return new WP_Error( 'invalid_state', sprintf( __( 'Only pending edits can be rejected (this one is %s).', 'open-mcp' ), $row['status'] ) );
+		}
+		$this->set_edit_status( (int) $row['id'], 'rejected' );
+		return array(
+			'rejected' => true,
+			'edit_id'  => (int) $row['id'],
 		);
-		return array( 'rejected' => true, 'edit_id' => $id );
 	}
 
 	public function undo_last_edit( $args ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_edits';
 		if ( ! empty( $args['edit_id'] ) ) {
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", absint( $args['edit_id'] ) ), ARRAY_A );
+			$row = $this->get_edit_row( $args['edit_id'] );
 		} elseif ( ! empty( $args['post_id'] ) ) {
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE post_id = %d AND status = 'applied' ORDER BY id DESC LIMIT 1", absint( $args['post_id'] ) ), ARRAY_A );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM %i WHERE post_id = %d AND status = 'applied' ORDER BY id DESC LIMIT 1", $table, absint( $args['post_id'] ) ), ARRAY_A );
 		} else {
-			$row = $wpdb->get_row( "SELECT * FROM {$table} WHERE status = 'applied' ORDER BY id DESC LIMIT 1", ARRAY_A );
+			return new WP_Error( 'open_mcp_invalid_params', __( 'Provide edit_id or post_id to choose which edit to undo.', 'open-mcp' ) );
 		}
 		if ( ! $row ) {
-			return new WP_Error( 'not_found', 'No applied edit found to undo.' );
+			return new WP_Error( 'not_found', __( 'No applied edit found to undo.', 'open-mcp' ) );
 		}
+		if ( 'applied' !== $row['status'] ) {
+			/* translators: %s: current edit status. */
+			return new WP_Error( 'invalid_state', sprintf( __( 'Only applied edits can be undone (this one is %s).', 'open-mcp' ), $row['status'] ) );
+		}
+		// Undo edits for a post newest-first, so an older undo can't silently discard a newer change.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$newer = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE post_id = %d AND status = 'applied' AND id > %d", $table, (int) $row['post_id'], (int) $row['id'] ) );
+		$after = json_decode( (string) $row['after_data'], true );
+		if ( empty( $args['force'] ) && ( $newer > 0 || ! self::post_matches( (int) $row['post_id'], $after ) ) ) {
+			return new WP_Error( 'open_mcp_edit_conflict', __( 'The post was changed after this edit (by a newer edit or in WordPress). Undo the newer edits first, or undo with force to overwrite the current content.', 'open-mcp' ) );
+		}
+
 		$before = json_decode( (string) $row['before_data'], true );
-		$res    = wp_update_post(
-			array(
-				'ID'           => (int) $row['post_id'],
-				'post_title'   => isset( $before['title'] ) ? $before['title'] : '',
-				'post_content' => isset( $before['content'] ) ? $before['content'] : '',
-				'post_excerpt' => isset( $before['excerpt'] ) ? $before['excerpt'] : '',
-				'post_status'  => isset( $before['post_status'] ) ? $before['post_status'] : 'draft',
-			),
-			true
-		);
+		$res    = self::apply_snapshot( (int) $row['post_id'], is_array( $before ) ? $before : array() );
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		$wpdb->update(
-			$table,
-			array(
-				'status'     => 'reverted',
-				'updated_at' => current_time( 'mysql' ),
-			),
-			array( 'id' => (int) $row['id'] )
+		$this->set_edit_status( (int) $row['id'], 'reverted' );
+		return array(
+			'reverted' => true,
+			'edit_id'  => (int) $row['id'],
+			'post_id'  => (int) $row['post_id'],
 		);
-		return array( 'reverted' => true, 'edit_id' => (int) $row['id'], 'post_id' => (int) $row['post_id'] );
 	}
 }

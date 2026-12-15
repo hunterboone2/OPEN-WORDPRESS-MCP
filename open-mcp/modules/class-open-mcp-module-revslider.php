@@ -35,7 +35,10 @@ class Open_MCP_Module_RevSlider {
 				'name'        => 'revslider_list_sliders',
 				'description' => 'List all Slider Revolution sliders (ID, title, alias).',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'list_sliders' ),
 			),
 			array(
@@ -60,7 +63,10 @@ class Open_MCP_Module_RevSlider {
 					'required'   => array( 'slider_id', 'replacements' ),
 					'properties' => array(
 						'slider_id'    => array( 'type' => 'integer' ),
-						'slide_id'     => array( 'type' => 'integer', 'description' => 'Optional specific slide_id; omit to apply to all slides in slider.' ),
+						'slide_id'     => array(
+							'type'        => 'integer',
+							'description' => 'Optional specific slide_id; omit to apply to all slides in slider.',
+						),
 						'replacements' => array(
 							'type'        => 'object',
 							'description' => 'Map of search_string => replacement_string.',
@@ -109,8 +115,14 @@ class Open_MCP_Module_RevSlider {
 					'required'   => array( 'slider_id' ),
 					'properties' => array(
 						'slider_id'  => array( 'type' => 'integer' ),
-						'type'       => array( 'type' => 'string', 'description' => 'hero, standard, or carousel' ),
-						'slide_show' => array( 'type' => 'boolean', 'description' => 'Enable or disable auto-rotate slideshow' ),
+						'type'       => array(
+							'type'        => 'string',
+							'description' => 'hero, standard, or carousel',
+						),
+						'slide_show' => array(
+							'type'        => 'boolean',
+							'description' => 'Enable or disable auto-rotate slideshow',
+						),
 					),
 				),
 				'callback'    => array( $this, 'set_slider_mode' ),
@@ -119,7 +131,10 @@ class Open_MCP_Module_RevSlider {
 				'name'        => 'revslider_clear_cache',
 				'description' => 'Clear Slider Revolution transients and compiled caches.',
 				'read_only'   => false,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'clear_cache' ),
 			),
 		);
@@ -141,7 +156,7 @@ class Open_MCP_Module_RevSlider {
 		if ( ! $this->table_exists( $t ) ) {
 			return new WP_Error( 'not_installed', 'Slider Revolution tables not found.' );
 		}
-		return $wpdb->get_results( "SELECT id, title, alias, type FROM {$t} ORDER BY id ASC", ARRAY_A );
+		return $wpdb->get_results( $wpdb->prepare( 'SELECT id, title, alias, type FROM %i ORDER BY id ASC', $t ), ARRAY_A );
 	}
 
 	public function get_slides( $args ) {
@@ -153,12 +168,12 @@ class Open_MCP_Module_RevSlider {
 		}
 		$slider_id = ! empty( $args['slider_id'] ) ? absint( $args['slider_id'] ) : 0;
 		if ( 0 === $slider_id && ! empty( $args['alias'] ) ) {
-			$slider_id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$t_sliders} WHERE alias = %s LIMIT 1", sanitize_text_field( (string) $args['alias'] ) ) );
+			$slider_id = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM %i WHERE alias = %s LIMIT 1', $t_sliders, sanitize_text_field( (string) $args['alias'] ) ) );
 		}
 		if ( 0 === $slider_id ) {
 			return new WP_Error( 'not_found', 'Slider not found.' );
 		}
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, slider_id, slide_order, params, layers FROM {$t_slides} WHERE slider_id = %d ORDER BY slide_order ASC", $slider_id ), ARRAY_A );
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, slider_id, slide_order, params, layers FROM %i WHERE slider_id = %d ORDER BY slide_order ASC', $t_slides, $slider_id ), ARRAY_A );
 		foreach ( $rows as &$r ) {
 			$r['params'] = json_decode( (string) $r['params'], true );
 			$r['layers'] = json_decode( (string) $r['layers'], true );
@@ -169,8 +184,8 @@ class Open_MCP_Module_RevSlider {
 	private function replace_recursive( $val, $map, &$count ) {
 		if ( is_string( $val ) ) {
 			foreach ( $map as $search => $replace ) {
-				$c   = 0;
-				$val = str_replace( (string) $search, (string) $replace, $val, $c );
+				$c      = 0;
+				$val    = str_replace( (string) $search, (string) $replace, $val, $c );
 				$count += $c;
 			}
 			return $val;
@@ -197,8 +212,8 @@ class Open_MCP_Module_RevSlider {
 				continue;
 			}
 			$rows = $slide_id > 0
-				? $wpdb->get_results( $wpdb->prepare( "SELECT id, layers FROM {$table} WHERE id = %d", $slide_id ), ARRAY_A )
-				: $wpdb->get_results( $wpdb->prepare( "SELECT id, layers FROM {$table} WHERE slider_id = %d", $slider_id ), ARRAY_A );
+				? $wpdb->get_results( $wpdb->prepare( 'SELECT id, layers FROM %i WHERE id = %d', $table, $slide_id ), ARRAY_A )
+				: $wpdb->get_results( $wpdb->prepare( 'SELECT id, layers FROM %i WHERE slider_id = %d', $table, $slider_id ), ARRAY_A );
 
 			foreach ( $rows as $row ) {
 				$decoded = json_decode( (string) $row['layers'], true );
@@ -210,13 +225,17 @@ class Open_MCP_Module_RevSlider {
 				if ( $hits > 0 ) {
 					$wpdb->update( $table, array( 'layers' => wp_json_encode( $updated ) ), array( 'id' => (int) $row['id'] ) );
 					$total_hits += $hits;
-					$updated_rows++;
+					++$updated_rows;
 				}
 			}
 		}
 
 		$this->clear_cache();
-		return array( 'updated' => $updated_rows > 0, 'rows_updated' => $updated_rows, 'replacements' => $total_hits );
+		return array(
+			'updated'      => $updated_rows > 0,
+			'rows_updated' => $updated_rows,
+			'replacements' => $total_hits,
+		);
 	}
 
 	public function set_slide_bg_image( $args ) {
@@ -233,8 +252,8 @@ class Open_MCP_Module_RevSlider {
 				continue;
 			}
 			$rows = $slide_id > 0
-				? $wpdb->get_results( $wpdb->prepare( "SELECT id, params FROM {$table} WHERE id = %d", $slide_id ), ARRAY_A )
-				: $wpdb->get_results( $wpdb->prepare( "SELECT id, params FROM {$table} WHERE slider_id = %d", $slider_id ), ARRAY_A );
+				? $wpdb->get_results( $wpdb->prepare( 'SELECT id, params FROM %i WHERE id = %d', $table, $slide_id ), ARRAY_A )
+				: $wpdb->get_results( $wpdb->prepare( 'SELECT id, params FROM %i WHERE slider_id = %d', $table, $slider_id ), ARRAY_A );
 
 			foreach ( $rows as $row ) {
 				$params = json_decode( (string) $row['params'], true );
@@ -257,12 +276,17 @@ class Open_MCP_Module_RevSlider {
 					}
 				}
 				$wpdb->update( $table, array( 'params' => wp_json_encode( $params ) ), array( 'id' => (int) $row['id'] ) );
-				$updated++;
+				++$updated;
 			}
 		}
 
 		$this->clear_cache();
-		return array( 'updated' => $updated > 0, 'rows_updated' => $updated, 'image_url' => $url, 'attachment_id' => $att_id );
+		return array(
+			'updated'       => $updated > 0,
+			'rows_updated'  => $updated,
+			'image_url'     => $url,
+			'attachment_id' => $att_id,
+		);
 	}
 
 	public function update_slide_layer( $args ) {
@@ -277,7 +301,7 @@ class Open_MCP_Module_RevSlider {
 			if ( ! $this->table_exists( $table ) ) {
 				continue;
 			}
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT id, layers FROM {$table} WHERE id = %d", $slide_id ), ARRAY_A );
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT id, layers FROM %i WHERE id = %d', $table, $slide_id ), ARRAY_A );
 			if ( ! $row ) {
 				continue;
 			}
@@ -289,18 +313,22 @@ class Open_MCP_Module_RevSlider {
 					$layers[ $layer_key ]['content']['text'] = $text;
 				}
 				$wpdb->update( $table, array( 'layers' => wp_json_encode( $layers ) ), array( 'id' => $slide_id ) );
-				$updated++;
+				++$updated;
 			}
 		}
 
 		$this->clear_cache();
-		return array( 'updated' => $updated > 0, 'slide_id' => $slide_id, 'layer_key' => $layer_key );
+		return array(
+			'updated'   => $updated > 0,
+			'slide_id'  => $slide_id,
+			'layer_key' => $layer_key,
+		);
 	}
 
 	public function set_slider_mode( $args ) {
 		global $wpdb;
-		$slider_id  = absint( $args['slider_id'] );
-		$new_type   = ! empty( $args['type'] ) ? sanitize_key( (string) $args['type'] ) : 'hero';
+		$slider_id = absint( $args['slider_id'] );
+		$new_type  = ! empty( $args['type'] ) ? sanitize_key( (string) $args['type'] ) : 'hero';
 		if ( ! in_array( $new_type, array( 'hero', 'standard', 'carousel' ), true ) ) {
 			return new WP_Error( 'invalid_type', 'Type must be hero, standard, or carousel.' );
 		}
@@ -310,7 +338,7 @@ class Open_MCP_Module_RevSlider {
 		// v6 table
 		$t6 = $wpdb->prefix . 'revslider_sliders';
 		if ( $this->table_exists( $t6 ) ) {
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT id, params FROM {$t6} WHERE id = %d", $slider_id ), ARRAY_A );
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT id, params FROM %i WHERE id = %d', $t6, $slider_id ), ARRAY_A );
 			if ( $row ) {
 				$params         = json_decode( (string) $row['params'], true );
 				$params         = is_array( $params ) ? $params : array();
@@ -324,14 +352,14 @@ class Open_MCP_Module_RevSlider {
 				$params['general']['slideshow']['slideShow']  = $slide_show;
 				$params['general']['slideshow']['stopSlider'] = ! $slide_show;
 				$wpdb->update( $t6, array( 'params' => wp_json_encode( $params ) ), array( 'id' => $slider_id ) );
-				$updated++;
+				++$updated;
 			}
 		}
 
 		// v7 table
 		$t7 = $wpdb->prefix . 'revslider_sliders7';
 		if ( $this->table_exists( $t7 ) ) {
-			$row = $wpdb->get_row( $wpdb->prepare( "SELECT id, params FROM {$t7} WHERE id = %d", $slider_id ), ARRAY_A );
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT id, params FROM %i WHERE id = %d', $t7, $slider_id ), ARRAY_A );
 			if ( $row ) {
 				$params         = json_decode( (string) $row['params'], true );
 				$params         = is_array( $params ) ? $params : array();
@@ -342,7 +370,7 @@ class Open_MCP_Module_RevSlider {
 				$params['slideshow']['autoRotate'] = $slide_show;
 				$params['slideshow']['stopSlider'] = ! $slide_show;
 				$wpdb->update( $t7, array( 'params' => wp_json_encode( $params ) ), array( 'id' => $slider_id ) );
-				$updated++;
+				++$updated;
 			}
 		}
 
@@ -362,7 +390,7 @@ class Open_MCP_Module_RevSlider {
 		if ( class_exists( 'RevSliderCache' ) && method_exists( 'RevSliderCache', 'clear_all_transients' ) ) {
 			try {
 				RevSliderCache::clear_all_transients();
-			} catch ( Throwable $e ) {
+			} catch ( Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
 				// Non-fatal.
 			}
 		}

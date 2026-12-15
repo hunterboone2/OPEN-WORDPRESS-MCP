@@ -32,7 +32,10 @@ class Open_MCP_Module_Menus_Widgets {
 				'name'        => 'menus_list',
 				'description' => 'List all navigation menus.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'menus_list' ),
 			),
 			array(
@@ -80,7 +83,10 @@ class Open_MCP_Module_Menus_Widgets {
 						'title'     => array( 'type' => 'string' ),
 						'url'       => array( 'type' => 'string' ),
 						'object_id' => array( 'type' => 'integer' ),
-						'parent_id' => array( 'type' => 'integer', 'default' => 0 ),
+						'parent_id' => array(
+							'type'    => 'integer',
+							'default' => 0,
+						),
 					),
 				),
 				'callback'    => array( $this, 'menus_add_item' ),
@@ -117,21 +123,30 @@ class Open_MCP_Module_Menus_Widgets {
 				'name'        => 'menus_list_locations',
 				'description' => 'List theme menu locations and which menu IDs are assigned.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'menus_list_locations' ),
 			),
 			array(
 				'name'        => 'widgets_list_sidebars',
 				'description' => 'List registered widget sidebars and active widgets.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'list_sidebars' ),
 			),
 			array(
 				'name'        => 'widgets_list_registered',
 				'description' => 'List all registered widget types.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'list_widgets' ),
 			),
 		);
@@ -205,7 +220,7 @@ class Open_MCP_Module_Menus_Widgets {
 			$data['menu-item-url']  = ! empty( $args['url'] ) ? esc_url_raw( (string) $args['url'] ) : '#';
 			$data['menu-item-type'] = 'custom';
 		}
-		$id = wp_update_nav_menu_item( absint( $args['menu_id'] ), 0, $data );
+		$id = wp_update_nav_menu_item( absint( $args['menu_id'] ), 0, wp_slash( $data ) );
 		if ( is_wp_error( $id ) ) {
 			return $id;
 		}
@@ -223,11 +238,14 @@ class Open_MCP_Module_Menus_Widgets {
 		if ( isset( $args['position'] ) ) {
 			$data['menu-item-position'] = absint( $args['position'] );
 		}
-		$id = wp_update_nav_menu_item( absint( $args['menu_id'] ), absint( $args['item_id'] ), $data );
+		$id = wp_update_nav_menu_item( absint( $args['menu_id'] ), absint( $args['item_id'] ), wp_slash( $data ) );
 		if ( is_wp_error( $id ) ) {
 			return $id;
 		}
-		return array( 'updated' => true, 'item_id' => $id );
+		return array(
+			'updated' => true,
+			'item_id' => $id,
+		);
 	}
 
 	public function menus_delete_item( $args ) {

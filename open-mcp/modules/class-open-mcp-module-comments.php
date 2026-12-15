@@ -36,8 +36,14 @@ class Open_MCP_Module_Comments {
 					'type'       => 'object',
 					'properties' => array(
 						'post_id' => array( 'type' => 'integer' ),
-						'status'  => array( 'type' => 'string', 'default' => 'all' ),
-						'number'  => array( 'type' => 'integer', 'default' => 25 ),
+						'status'  => array(
+							'type'    => 'string',
+							'default' => 'all',
+						),
+						'number'  => array(
+							'type'    => 'integer',
+							'default' => 25,
+						),
 					),
 				),
 				'callback'    => array( $this, 'list_comments' ),
@@ -147,7 +153,12 @@ class Open_MCP_Module_Comments {
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'post_id' => array( 'type' => 'integer', 'default' => 0 ) ),
+					'properties' => array(
+						'post_id' => array(
+							'type'    => 'integer',
+							'default' => 0,
+						),
+					),
 				),
 				'callback'    => array( $this, 'counts' ),
 			),
@@ -193,13 +204,15 @@ class Open_MCP_Module_Comments {
 	public function create_comment( $args ) {
 		$user = wp_get_current_user();
 		$id   = wp_insert_comment(
-			array(
-				'comment_post_ID'      => absint( $args['post_id'] ),
-				'comment_content'      => wp_kses_post( (string) $args['content'] ),
-				'comment_author'       => ! empty( $args['author'] ) ? sanitize_text_field( $args['author'] ) : $user->display_name,
-				'comment_author_email' => ! empty( $args['email'] ) ? sanitize_email( $args['email'] ) : $user->user_email,
-				'user_id'              => $user->ID,
-				'comment_approved'     => 1,
+			wp_slash(
+				array(
+					'comment_post_ID'      => absint( $args['post_id'] ),
+					'comment_content'      => wp_kses_post( (string) $args['content'] ),
+					'comment_author'       => ! empty( $args['author'] ) ? sanitize_text_field( $args['author'] ) : $user->display_name,
+					'comment_author_email' => ! empty( $args['email'] ) ? sanitize_email( $args['email'] ) : $user->user_email,
+					'user_id'              => $user->ID,
+					'comment_approved'     => 1,
+				)
 			)
 		);
 		return array( 'comment_id' => $id );
@@ -207,9 +220,11 @@ class Open_MCP_Module_Comments {
 
 	public function update_comment( $args ) {
 		$ok = wp_update_comment(
-			array(
-				'comment_ID'      => absint( $args['comment_id'] ),
-				'comment_content' => wp_kses_post( (string) $args['content'] ),
+			wp_slash(
+				array(
+					'comment_ID'      => absint( $args['comment_id'] ),
+					'comment_content' => wp_kses_post( (string) $args['content'] ),
+				)
 			)
 		);
 		return array( 'updated' => (bool) $ok );
@@ -238,14 +253,16 @@ class Open_MCP_Module_Comments {
 		}
 		$user = wp_get_current_user();
 		$id   = wp_insert_comment(
-			array(
-				'comment_post_ID'      => (int) $parent->comment_post_ID,
-				'comment_parent'       => (int) $parent->comment_ID,
-				'comment_content'      => wp_kses_post( (string) $args['content'] ),
-				'comment_author'       => $user->display_name,
-				'comment_author_email' => $user->user_email,
-				'user_id'              => $user->ID,
-				'comment_approved'     => 1,
+			wp_slash(
+				array(
+					'comment_post_ID'      => (int) $parent->comment_post_ID,
+					'comment_parent'       => (int) $parent->comment_ID,
+					'comment_content'      => wp_kses_post( (string) $args['content'] ),
+					'comment_author'       => $user->display_name,
+					'comment_author_email' => $user->user_email,
+					'user_id'              => $user->ID,
+					'comment_approved'     => 1,
+				)
 			)
 		);
 		return array( 'reply_id' => $id );

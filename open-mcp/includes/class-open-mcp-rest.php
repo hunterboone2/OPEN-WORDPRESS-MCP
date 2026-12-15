@@ -292,15 +292,15 @@ class Open_MCP_Rest {
 
 		return new WP_REST_Response(
 			array(
-				'version'  => OPEN_MCP_VERSION,
-				'endpoint' => rest_url( OPEN_MCP_NAMESPACE . '/rpc' ),
-				'settings' => $this->core->get_settings(),
-				'modules'  => array_values( $this->core->get_modules() ),
-				'tools'    => $tools_out,
-				'clients'     => array_values( $this->core->get_clients() ),
+				'version'     => OPEN_MCP_VERSION,
+				'endpoint'    => rest_url( OPEN_MCP_NAMESPACE . '/rpc' ),
+				'settings'    => $this->core->get_public_settings(),
+				'modules'     => array_values( $this->core->get_modules() ),
+				'tools'       => $tools_out,
+				'clients'     => $this->core->get_clients_for_ui(),
 				'connections' => $this->core->get_active_connections(),
-				'models'   => array_values( $this->core->get_models( true ) ),
-				'oauth'    => $this->core->oauth ? $this->core->oauth->ensure_static_credentials() : array(),
+				'models'      => array_values( $this->core->get_models( true ) ),
+				'oauth'       => $this->core->oauth ? $this->core->oauth->ensure_static_credentials() : array(),
 			),
 			200
 		);
@@ -319,7 +319,7 @@ class Open_MCP_Rest {
 		}
 
 		$clean = array();
-		$bools = array( 'enabled', 'allow_app_password', 'allow_query_token', 'read_only_mode', 'require_approval', 'audit_logging' );
+		$bools = array( 'enabled', 'allow_app_password', 'allow_query_token', 'read_only_mode', 'require_approval', 'audit_logging', 'allow_dangerous_tools' );
 		foreach ( $bools as $key ) {
 			if ( array_key_exists( $key, $body ) ) {
 				$clean[ $key ] = (bool) $body[ $key ];
@@ -327,7 +327,37 @@ class Open_MCP_Rest {
 		}
 
 		if ( isset( $body['cors_origins'] ) ) {
-			$clean['cors_origins'] = sanitize_text_field( (string) $body['cors_origins'] );
+			$raw = trim( (string) $body['cors_origins'] );
+			if ( '*' === $raw ) {
+				$clean['cors_origins'] = '*';
+			} else {
+				$list = array();
+				foreach ( preg_split( '/[\s,]+/', $raw, -1, PREG_SPLIT_NO_EMPTY ) as $item ) {
+					$norm = Open_MCP_Server::normalize_origin( $item );
+					if ( '' === $norm ) {
+						/* translators: %s: invalid origin value. */
+						return new WP_REST_Response( array( 'error' => sprintf( __( 'Invalid origin: %s', 'open-mcp' ), $item ) ), 400 );
+					}
+					$list[] = $norm;
+				}
+				$clean['cors_origins'] = implode( "\n", array_unique( $list ) );
+			}
+		}
+
+		if ( isset( $body['oauth_static_redirect_uris'] ) ) {
+			$list = array();
+			foreach ( preg_split( '/[\s,]+/', (string) $body['oauth_static_redirect_uris'], -1, PREG_SPLIT_NO_EMPTY ) as $item ) {
+				if ( ! Open_MCP_OAuth::is_valid_redirect_uri( $item ) ) {
+					/* translators: %s: invalid redirect URI. */
+					return new WP_REST_Response( array( 'error' => sprintf( __( 'Invalid redirect URI: %s', 'open-mcp' ), $item ) ), 400 );
+				}
+				$list[] = $item;
+			}
+			$clean['oauth_static_redirect_uris'] = implode( "\n", array_unique( $list ) );
+		}
+
+		if ( isset( $body['log_retention_days'] ) ) {
+			$clean['log_retention_days'] = min( 365, max( 1, absint( $body['log_retention_days'] ) ) );
 		}
 
 		if ( isset( $body['enabled_modules'] ) && is_array( $body['enabled_modules'] ) ) {
@@ -338,8 +368,8 @@ class Open_MCP_Rest {
 			$clean['enabled_modules'] = $mods;
 		}
 
-		$updated = $this->core->update_settings( $clean );
-		return new WP_REST_Response( array( 'settings' => $updated ), 200 );
+		$this->core->update_settings( $clean );
+		return new WP_REST_Response( array( 'settings' => $this->core->get_public_settings() ), 200 );
 	}
 
 	/**
@@ -349,7 +379,13 @@ class Open_MCP_Rest {
 	 */
 	public function rotate_token() {
 		$token = $this->core->rotate_token();
-		return new WP_REST_Response( array( 'bearer_token' => $token ), 200 );
+		return new WP_REST_Response(
+			array(
+				'bearer_token' => $token,
+				'settings'     => $this->core->get_public_settings(),
+			),
+			200
+		);
 	}
 
 	public function rotate_oauth_secret() {
@@ -367,7 +403,13 @@ class Open_MCP_Rest {
 		$name = isset( $body['name'] ) ? (string) $body['name'] : '';
 		$res  = $this->core->rename_connection( $key, $name );
 		if ( is_wp_error( $res ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $res->get_error_message() ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $res->get_error_message(),
+				),
+				400
+			);
 		}
 		return new WP_REST_Response( $res, 200 );
 	}
@@ -376,39 +418,90 @@ class Open_MCP_Rest {
 		$body = $request->get_json_params();
 		$key  = isset( $body['key'] ) ? sanitize_key( (string) $body['key'] ) : '';
 		if ( '' === $key ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => 'Missing connection key.' ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => 'Missing connection key.',
+				),
+				400
+			);
 		}
 		$res = $this->core->revoke_connection( $key );
-		return new WP_REST_Response( array( 'ok' => true, 'connections' => $res['connections'], 'clients' => array_values( $this->core->get_clients() ) ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'          => true,
+				'connections' => $res['connections'],
+				'clients'     => $this->core->get_clients_for_ui(),
+			),
+			200
+		);
 	}
 
 	public function get_clients() {
-		return new WP_REST_Response( array( 'clients' => array_values( $this->core->get_clients() ) ), 200 );
+		return new WP_REST_Response( array( 'clients' => $this->core->get_clients_for_ui() ), 200 );
 	}
 
 	public function save_client( WP_REST_Request $request ) {
 		$body = $request->get_json_params();
 		if ( ! is_array( $body ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => 'Invalid payload' ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => 'Invalid payload',
+				),
+				400
+			);
 		}
 		$client = $this->core->save_client( $body );
 		if ( is_wp_error( $client ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $client->get_error_message() ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $client->get_error_message(),
+				),
+				400
+			);
 		}
-		return new WP_REST_Response( array( 'ok' => true, 'client' => $client, 'clients' => array_values( $this->core->get_clients() ) ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'      => true,
+				'client'  => $client,
+				'clients' => $this->core->get_clients_for_ui(),
+			),
+			200
+		);
 	}
 
 	public function rotate_client_token( WP_REST_Request $request ) {
 		$client = $this->core->rotate_client_token( (string) $request['id'] );
 		if ( is_wp_error( $client ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $client->get_error_message() ), 404 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $client->get_error_message(),
+				),
+				404
+			);
 		}
-		return new WP_REST_Response( array( 'ok' => true, 'client' => $client, 'clients' => array_values( $this->core->get_clients() ) ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'      => true,
+				'client'  => $client,
+				'clients' => $this->core->get_clients_for_ui(),
+			),
+			200
+		);
 	}
 
 	public function delete_client( WP_REST_Request $request ) {
 		$this->core->delete_client( (string) $request['id'] );
-		return new WP_REST_Response( array( 'ok' => true, 'clients' => array_values( $this->core->get_clients() ) ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'      => true,
+				'clients' => $this->core->get_clients_for_ui(),
+			),
+			200
+		);
 	}
 
 	public function get_models() {
@@ -418,26 +511,57 @@ class Open_MCP_Rest {
 	public function save_model( WP_REST_Request $request ) {
 		$body = $request->get_json_params();
 		if ( ! is_array( $body ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => 'Invalid payload' ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => 'Invalid payload',
+				),
+				400
+			);
 		}
 		$model = $this->core->save_model( $body );
 		if ( is_wp_error( $model ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $model->get_error_message() ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $model->get_error_message(),
+				),
+				400
+			);
 		}
-		return new WP_REST_Response( array( 'ok' => true, 'model' => $model, 'models' => array_values( $this->core->get_models( true ) ) ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'     => true,
+				'model'  => $model,
+				'models' => array_values( $this->core->get_models( true ) ),
+			),
+			200
+		);
 	}
 
 	public function test_model( WP_REST_Request $request ) {
 		$res = $this->core->test_model( (string) $request['id'] );
 		if ( is_wp_error( $res ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $res->get_error_message() ), 200 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $res->get_error_message(),
+				),
+				200
+			);
 		}
 		return new WP_REST_Response( $res, 200 );
 	}
 
 	public function delete_model( WP_REST_Request $request ) {
 		$this->core->delete_model( (string) $request['id'] );
-		return new WP_REST_Response( array( 'ok' => true, 'models' => array_values( $this->core->get_models( true ) ) ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'     => true,
+				'models' => array_values( $this->core->get_models( true ) ),
+			),
+			200
+		);
 	}
 
 	/**
@@ -484,7 +608,8 @@ class Open_MCP_Rest {
 	public function get_edits() {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_edits';
-		$rows  = $wpdb->get_results( "SELECT * FROM {$table} ORDER BY id DESC LIMIT 100", ARRAY_A );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i ORDER BY id DESC LIMIT 100', $table ), ARRAY_A );
 		foreach ( $rows as &$row ) {
 			$post               = get_post( (int) $row['post_id'] );
 			$row['post_title']  = $post ? $post->post_title : '(Deleted Post #' . $row['post_id'] . ')';
@@ -503,19 +628,46 @@ class Open_MCP_Rest {
 	public function handle_edit_action( WP_REST_Request $request ) {
 		$id     = absint( $request['id'] );
 		$action = sanitize_key( (string) $request['action'] );
+		$body   = $request->get_json_params();
+		$force  = is_array( $body ) && ! empty( $body['force'] );
 
 		if ( 'approve' === $action ) {
-			$res = $this->core->execute_tool( 'editor_approve_edit', array( 'edit_id' => $id ) );
+			$res = $this->core->execute_tool(
+				'editor_approve_edit',
+				array(
+					'edit_id' => $id,
+					'force'   => $force,
+				)
+			);
 		} elseif ( 'reject' === $action ) {
 			$res = $this->core->execute_tool( 'editor_reject_edit', array( 'edit_id' => $id ) );
 		} else {
-			$res = $this->core->execute_tool( 'editor_undo_last_edit', array( 'edit_id' => $id ) );
+			$res = $this->core->execute_tool(
+				'editor_undo_last_edit',
+				array(
+					'edit_id' => $id,
+					'force'   => $force,
+				)
+			);
 		}
 
 		if ( is_wp_error( $res ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $res->get_error_message() ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'       => false,
+					'error'    => $res->get_error_message(),
+					'conflict' => 'open_mcp_edit_conflict' === $res->get_error_code(),
+				),
+				'open_mcp_edit_conflict' === $res->get_error_code() ? 409 : 400
+			);
 		}
-		return new WP_REST_Response( array( 'ok' => true, 'result' => $res ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'     => true,
+				'result' => $res,
+			),
+			200
+		);
 	}
 
 	/**
@@ -551,9 +703,21 @@ class Open_MCP_Rest {
 			)
 		);
 		if ( is_wp_error( $res ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $res->get_error_message() ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $res->get_error_message(),
+				),
+				400
+			);
 		}
-		return new WP_REST_Response( array( 'ok' => true, 'workspace' => $res ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'        => true,
+				'workspace' => $res,
+			),
+			200
+		);
 	}
 
 	/**
@@ -572,9 +736,21 @@ class Open_MCP_Rest {
 			)
 		);
 		if ( is_wp_error( $res ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $res->get_error_message() ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $res->get_error_message(),
+				),
+				400
+			);
 		}
-		return new WP_REST_Response( array( 'ok' => true, 'snapshot' => $res ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'       => true,
+				'snapshot' => $res,
+			),
+			200
+		);
 	}
 
 	/**
@@ -589,9 +765,21 @@ class Open_MCP_Rest {
 			array( 'snapshot_id' => absint( $request['id'] ) )
 		);
 		if ( is_wp_error( $res ) ) {
-			return new WP_REST_Response( array( 'ok' => false, 'error' => $res->get_error_message() ), 400 );
+			return new WP_REST_Response(
+				array(
+					'ok'    => false,
+					'error' => $res->get_error_message(),
+				),
+				400
+			);
 		}
-		return new WP_REST_Response( array( 'ok' => true, 'result' => $res ), 200 );
+		return new WP_REST_Response(
+			array(
+				'ok'     => true,
+				'result' => $res,
+			),
+			200
+		);
 	}
 
 	/**
@@ -602,7 +790,8 @@ class Open_MCP_Rest {
 	public function get_logs() {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_logs';
-		$rows  = $wpdb->get_results( "SELECT * FROM {$table} ORDER BY id DESC LIMIT 100", ARRAY_A );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, tool_name, method, status, duration_ms, user_id, client, LEFT(request_args, 600) AS request_args, LEFT(response_summary, 300) AS response_summary, created_at FROM %i ORDER BY id DESC LIMIT 100', $table ), ARRAY_A );
 		return new WP_REST_Response( array( 'logs' => $rows ), 200 );
 	}
 
@@ -614,7 +803,7 @@ class Open_MCP_Rest {
 	public function clear_logs() {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_logs';
-		$wpdb->query( "TRUNCATE TABLE {$table}" );
+		$wpdb->query( $wpdb->prepare( 'TRUNCATE TABLE %i', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return new WP_REST_Response( array( 'ok' => true ), 200 );
 	}
 }

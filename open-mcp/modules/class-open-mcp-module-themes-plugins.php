@@ -32,42 +32,60 @@ class Open_MCP_Module_Themes_Plugins {
 				'name'        => 'themes_list',
 				'description' => 'List all installed WordPress themes.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'themes_list' ),
 			),
 			array(
 				'name'        => 'themes_get_active',
 				'description' => 'Get details of the currently active theme (and parent theme if child theme).',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'themes_get_active' ),
 			),
 			array(
 				'name'        => 'themes_get_templates',
 				'description' => 'List Full Site Editing (FSE) block templates.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'get_templates' ),
 			),
 			array(
 				'name'        => 'themes_get_template_parts',
 				'description' => 'List Full Site Editing (FSE) block template parts (header, footer, etc.).',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'get_template_parts' ),
 			),
 			array(
 				'name'        => 'themes_get_global_styles',
 				'description' => 'Get theme.json / Global Styles settings and color/typography presets.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'get_global_styles' ),
 			),
 			array(
 				'name'        => 'themes_get_custom_css',
 				'description' => 'Read the active theme Additional CSS (Customizer custom CSS).',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'get_custom_css' ),
 			),
 			array(
@@ -79,7 +97,10 @@ class Open_MCP_Module_Themes_Plugins {
 					'required'   => array( 'css' ),
 					'properties' => array(
 						'css'    => array( 'type' => 'string' ),
-						'append' => array( 'type' => 'boolean', 'default' => false ),
+						'append' => array(
+							'type'    => 'boolean',
+							'default' => false,
+						),
 					),
 				),
 				'callback'    => array( $this, 'update_custom_css' ),
@@ -88,7 +109,10 @@ class Open_MCP_Module_Themes_Plugins {
 				'name'        => 'plugins_list',
 				'description' => 'List all installed plugins and their active status.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'plugins_list' ),
 			),
 			array(
@@ -106,6 +130,7 @@ class Open_MCP_Module_Themes_Plugins {
 				'name'        => 'plugins_activate',
 				'description' => 'Activate an installed plugin by plugin_file path.',
 				'read_only'   => false,
+				'dangerous'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
 					'required'   => array( 'plugin_file' ),
@@ -117,6 +142,7 @@ class Open_MCP_Module_Themes_Plugins {
 				'name'        => 'plugins_deactivate',
 				'description' => 'Deactivate an active plugin (cannot deactivate Open MCP itself).',
 				'read_only'   => false,
+				'dangerous'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
 					'required'   => array( 'plugin_file' ),
@@ -128,7 +154,10 @@ class Open_MCP_Module_Themes_Plugins {
 				'name'        => 'shortcodes_list',
 				'description' => 'List all registered WordPress shortcode tags.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'shortcodes_list' ),
 			),
 		);
@@ -222,7 +251,10 @@ class Open_MCP_Module_Themes_Plugins {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'updated' => true, 'post_id' => $res->ID );
+		return array(
+			'updated' => true,
+			'post_id' => $res->ID,
+		);
 	}
 
 	public function plugins_list() {
@@ -257,7 +289,10 @@ class Open_MCP_Module_Themes_Plugins {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'activated' => true, 'plugin_file' => (string) $args['plugin_file'] );
+		return array(
+			'activated'   => true,
+			'plugin_file' => (string) $args['plugin_file'],
+		);
 	}
 
 	public function plugins_deactivate( $args ) {
@@ -267,7 +302,10 @@ class Open_MCP_Module_Themes_Plugins {
 			return new WP_Error( 'protected', 'Cannot deactivate Open MCP via MCP.' );
 		}
 		deactivate_plugins( $file );
-		return array( 'deactivated' => true, 'plugin_file' => $file );
+		return array(
+			'deactivated' => true,
+			'plugin_file' => $file,
+		);
 	}
 
 	public function shortcodes_list() {

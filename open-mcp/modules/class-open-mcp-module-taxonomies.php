@@ -32,7 +32,10 @@ class Open_MCP_Module_Taxonomies {
 				'name'        => 'tax_list_taxonomies',
 				'description' => 'List all registered taxonomies.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'list_taxonomies' ),
 			),
 			array(
@@ -42,8 +45,14 @@ class Open_MCP_Module_Taxonomies {
 				'inputSchema' => array(
 					'type'       => 'object',
 					'properties' => array(
-						'taxonomy'   => array( 'type' => 'string', 'default' => 'category' ),
-						'hide_empty' => array( 'type' => 'boolean', 'default' => false ),
+						'taxonomy'   => array(
+							'type'    => 'string',
+							'default' => 'category',
+						),
+						'hide_empty' => array(
+							'type'    => 'boolean',
+							'default' => false,
+						),
 						'search'     => array( 'type' => 'string' ),
 					),
 				),
@@ -122,7 +131,10 @@ class Open_MCP_Module_Taxonomies {
 						'post_id'  => array( 'type' => 'integer' ),
 						'taxonomy' => array( 'type' => 'string' ),
 						'terms'    => array( 'type' => 'array' ),
-						'append'   => array( 'type' => 'boolean', 'default' => true ),
+						'append'   => array(
+							'type'    => 'boolean',
+							'default' => true,
+						),
 					),
 				),
 				'callback'    => array( $this, 'assign_terms' ),
@@ -267,7 +279,7 @@ class Open_MCP_Module_Taxonomies {
 		if ( ! empty( $args['parent'] ) ) {
 			$opts['parent'] = absint( $args['parent'] );
 		}
-		return wp_insert_term( sanitize_text_field( (string) $args['name'] ), sanitize_key( (string) $args['taxonomy'] ), $opts );
+		return wp_insert_term( wp_slash( sanitize_text_field( (string) $args['name'] ) ), sanitize_key( (string) $args['taxonomy'] ), wp_slash( $opts ) );
 	}
 
 	public function update_term( $args ) {
@@ -277,7 +289,7 @@ class Open_MCP_Module_Taxonomies {
 				$opts[ $k ] = sanitize_text_field( (string) $args[ $k ] );
 			}
 		}
-		return wp_update_term( absint( $args['term_id'] ), sanitize_key( (string) $args['taxonomy'] ), $opts );
+		return wp_update_term( absint( $args['term_id'] ), sanitize_key( (string) $args['taxonomy'] ), wp_slash( $opts ) );
 	}
 
 	public function delete_term( $args ) {
@@ -301,7 +313,11 @@ class Open_MCP_Module_Taxonomies {
 		}
 		return array_map(
 			function ( $t ) {
-				return array( 'term_id' => $t->term_id, 'name' => $t->name, 'slug' => $t->slug );
+				return array(
+					'term_id' => $t->term_id,
+					'name'    => $t->name,
+					'slug'    => $t->slug,
+				);
 			},
 			$terms
 		);
@@ -316,7 +332,7 @@ class Open_MCP_Module_Taxonomies {
 	}
 
 	public function set_term_meta( $args ) {
-		update_term_meta( absint( $args['term_id'] ), sanitize_text_field( (string) $args['key'] ), $args['value'] );
+		update_term_meta( absint( $args['term_id'] ), sanitize_text_field( (string) $args['key'] ), wp_slash( $args['value'] ) );
 		return array( 'updated' => true );
 	}
 
@@ -332,6 +348,9 @@ class Open_MCP_Module_Taxonomies {
 			wp_set_object_terms( (int) $post_id, array( $target ), $tax, true );
 		}
 		wp_delete_term( $source, $tax );
-		return array( 'merged_objects' => count( $objs ), 'target_term_id' => $target );
+		return array(
+			'merged_objects' => count( $objs ),
+			'target_term_id' => $target,
+		);
 	}
 }

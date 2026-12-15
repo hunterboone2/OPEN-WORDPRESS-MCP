@@ -35,7 +35,10 @@ class Open_MCP_Module_Elementor {
 				'name'        => 'elementor_get_status',
 				'description' => 'Check Elementor & Elementor Pro installation, version, active Global Kit ID, and registered widget count.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'get_status' ),
 			),
 			array(
@@ -45,8 +48,14 @@ class Open_MCP_Module_Elementor {
 				'inputSchema' => array(
 					'type'       => 'object',
 					'properties' => array(
-						'post_type' => array( 'type' => 'string', 'default' => 'any' ),
-						'limit'     => array( 'type' => 'integer', 'default' => 30 ),
+						'post_type' => array(
+							'type'    => 'string',
+							'default' => 'any',
+						),
+						'limit'     => array(
+							'type'    => 'integer',
+							'default' => 30,
+						),
 					),
 				),
 				'callback'    => array( $this, 'list_pages' ),
@@ -82,8 +91,14 @@ class Open_MCP_Module_Elementor {
 					'required'   => array( 'post_id', 'elements' ),
 					'properties' => array(
 						'post_id'  => array( 'type' => 'integer' ),
-						'elements' => array( 'type' => 'array', 'description' => 'Array of top-level Elementor container/section objects.' ),
-						'template' => array( 'type' => 'string', 'description' => 'Optional WP page template, e.g. elementor_header_footer or elementor_canvas.' ),
+						'elements' => array(
+							'type'        => 'array',
+							'description' => 'Array of top-level Elementor container/section objects.',
+						),
+						'template' => array(
+							'type'        => 'string',
+							'description' => 'Optional WP page template, e.g. elementor_header_footer or elementor_canvas.',
+						),
 					),
 				),
 				'callback'    => array( $this, 'set_data' ),
@@ -126,10 +141,22 @@ class Open_MCP_Module_Elementor {
 					'required'   => array( 'post_id' ),
 					'properties' => array(
 						'post_id'   => array( 'type' => 'integer' ),
-						'parent_id' => array( 'type' => 'string', 'description' => 'Optional parent container ID; omit for top-level.' ),
-						'position'  => array( 'type' => 'integer', 'description' => 'Optional 0-based insert index.' ),
-						'settings'  => array( 'type' => 'object', 'description' => 'Elementor container settings (flex_direction, padding, background_color, etc.).' ),
-						'elements'  => array( 'type' => 'array', 'description' => 'Optional child elements/widgets.' ),
+						'parent_id' => array(
+							'type'        => 'string',
+							'description' => 'Optional parent container ID; omit for top-level.',
+						),
+						'position'  => array(
+							'type'        => 'integer',
+							'description' => 'Optional 0-based insert index.',
+						),
+						'settings'  => array(
+							'type'        => 'object',
+							'description' => 'Elementor container settings (flex_direction, padding, background_color, etc.).',
+						),
+						'elements'  => array(
+							'type'        => 'array',
+							'description' => 'Optional child elements/widgets.',
+						),
 					),
 				),
 				'callback'    => array( $this, 'add_container' ),
@@ -143,8 +170,14 @@ class Open_MCP_Module_Elementor {
 					'required'   => array( 'post_id', 'parent_id', 'widget_type' ),
 					'properties' => array(
 						'post_id'     => array( 'type' => 'integer' ),
-						'parent_id'   => array( 'type' => 'string', 'description' => 'Target container or column element_id.' ),
-						'widget_type' => array( 'type' => 'string', 'description' => 'e.g. heading, text-editor, image, button, video, spacer, html.' ),
+						'parent_id'   => array(
+							'type'        => 'string',
+							'description' => 'Target container or column element_id.',
+						),
+						'widget_type' => array(
+							'type'        => 'string',
+							'description' => 'e.g. heading, text-editor, image, button, video, spacer, html.',
+						),
 						'settings'    => array( 'type' => 'object' ),
 						'position'    => array( 'type' => 'integer' ),
 					),
@@ -175,7 +208,10 @@ class Open_MCP_Module_Elementor {
 					'properties' => array(
 						'post_id'          => array( 'type' => 'integer' ),
 						'element_id'       => array( 'type' => 'string' ),
-						'target_parent_id' => array( 'type' => 'string', 'description' => 'Omit or empty for top-level.' ),
+						'target_parent_id' => array(
+							'type'        => 'string',
+							'description' => 'Omit or empty for top-level.',
+						),
 						'position'         => array( 'type' => 'integer' ),
 					),
 				),
@@ -240,7 +276,10 @@ class Open_MCP_Module_Elementor {
 				'name'        => 'elementor_get_kit_styles',
 				'description' => 'Read the active Elementor Global Kit colors, typography, container width, and global design tokens.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'get_kit_styles' ),
 			),
 			array(
@@ -249,7 +288,12 @@ class Open_MCP_Module_Elementor {
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'limit' => array( 'type' => 'integer', 'default' => 30 ) ),
+					'properties' => array(
+						'limit' => array(
+							'type'    => 'integer',
+							'default' => 30,
+						),
+					),
 				),
 				'callback'    => array( $this, 'list_templates' ),
 			),
@@ -388,7 +432,7 @@ class Open_MCP_Module_Elementor {
 					if ( $css_file && method_exists( $css_file, 'update' ) ) {
 						$css_file->update();
 					}
-				} catch ( Throwable $e ) {
+				} catch ( Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
 					// Ignore if Elementor CSS generator throws in headless context.
 				}
 			}
@@ -396,7 +440,7 @@ class Open_MCP_Module_Elementor {
 		if ( class_exists( '\Elementor\Plugin' ) && isset( \Elementor\Plugin::$instance->files_manager ) ) {
 			try {
 				\Elementor\Plugin::$instance->files_manager->clear_cache();
-			} catch ( Throwable $e ) {
+			} catch ( Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
 				// Non-fatal.
 			}
 		}
@@ -530,8 +574,8 @@ class Open_MCP_Module_Elementor {
 
 	private function replace_strings_recursive( $value, $search, $replace, &$count ) {
 		if ( is_string( $value ) ) {
-			$c     = 0;
-			$out   = str_replace( $search, $replace, $value, $c );
+			$c      = 0;
+			$out    = str_replace( $search, $replace, $value, $c );
 			$count += $c;
 			return $out;
 		}
@@ -554,12 +598,12 @@ class Open_MCP_Module_Elementor {
 			$widgets = count( \Elementor\Plugin::$instance->widgets_manager->get_widget_types() );
 		}
 		return array(
-			'elementor_active'     => $active,
-			'elementor_version'    => $active ? ELEMENTOR_VERSION : null,
-			'elementor_pro_active' => $pro_active,
-			'elementor_pro_version'=> $pro_active ? ELEMENTOR_PRO_VERSION : null,
-			'active_kit_id'        => $kit_id,
-			'registered_widgets'   => $widgets,
+			'elementor_active'      => $active,
+			'elementor_version'     => $active ? ELEMENTOR_VERSION : null,
+			'elementor_pro_active'  => $pro_active,
+			'elementor_pro_version' => $pro_active ? ELEMENTOR_PRO_VERSION : null,
+			'active_kit_id'         => $kit_id,
+			'registered_widgets'    => $widgets,
 		);
 	}
 
@@ -602,7 +646,7 @@ class Open_MCP_Module_Elementor {
 			'edit_mode'     => get_post_meta( $post_id, '_elementor_edit_mode', true ),
 			'template_type' => get_post_meta( $post_id, '_elementor_template_type', true ),
 			'wp_template'   => get_post_meta( $post_id, '_wp_page_template', true ),
-			'page_settings' => get_post_meta( $post_id, '_elementor_page_settings', true ) ?: array(),
+			'page_settings' => is_array( get_post_meta( $post_id, '_elementor_page_settings', true ) ) ? get_post_meta( $post_id, '_elementor_page_settings', true ) : array(),
 			'elements'      => $this->read_elements( $post_id ),
 		);
 	}
@@ -661,7 +705,11 @@ class Open_MCP_Module_Elementor {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'updated' => true, 'post_id' => $post_id, 'element_id' => (string) $args['element_id'] );
+		return array(
+			'updated'    => true,
+			'post_id'    => $post_id,
+			'element_id' => (string) $args['element_id'],
+		);
 	}
 
 	public function add_container( $args ) {
@@ -683,19 +731,21 @@ class Open_MCP_Module_Elementor {
 			if ( ! $this->insert_into_parent_recursive( $elements, (string) $args['parent_id'], $container, $pos ) ) {
 				return new WP_Error( 'parent_not_found', 'Parent container ID not found.' );
 			}
-		} else {
-			if ( null !== $pos && is_numeric( $pos ) ) {
+		} elseif ( null !== $pos && is_numeric( $pos ) ) {
 				array_splice( $elements, max( 0, (int) $pos ), 0, array( $container ) );
-			} else {
-				$elements[] = $container;
-			}
+		} else {
+			$elements[] = $container;
 		}
 
 		$res = $this->save_elements( $post_id, $elements );
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'added' => true, 'post_id' => $post_id, 'container_id' => $new_id );
+		return array(
+			'added'        => true,
+			'post_id'      => $post_id,
+			'container_id' => $new_id,
+		);
 	}
 
 	public function add_widget( $args ) {
@@ -739,7 +789,11 @@ class Open_MCP_Module_Elementor {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'deleted' => true, 'post_id' => $post_id, 'element_id' => (string) $args['element_id'] );
+		return array(
+			'deleted'    => true,
+			'post_id'    => $post_id,
+			'element_id' => (string) $args['element_id'],
+		);
 	}
 
 	public function move_element( $args ) {
@@ -756,19 +810,21 @@ class Open_MCP_Module_Elementor {
 			if ( ! $this->insert_into_parent_recursive( $elements, $target_id, $removed, $pos ) ) {
 				return new WP_Error( 'target_not_found', 'Target parent container/column not found.' );
 			}
-		} else {
-			if ( null !== $pos && is_numeric( $pos ) ) {
+		} elseif ( null !== $pos && is_numeric( $pos ) ) {
 				array_splice( $elements, max( 0, (int) $pos ), 0, array( $removed ) );
-			} else {
-				$elements[] = $removed;
-			}
+		} else {
+			$elements[] = $removed;
 		}
 
 		$res = $this->save_elements( $post_id, $elements );
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'moved' => true, 'post_id' => $post_id, 'element_id' => (string) $args['element_id'] );
+		return array(
+			'moved'      => true,
+			'post_id'    => $post_id,
+			'element_id' => (string) $args['element_id'],
+		);
 	}
 
 	public function duplicate_element( $args ) {
@@ -782,7 +838,11 @@ class Open_MCP_Module_Elementor {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'duplicated' => true, 'source_id' => (string) $args['element_id'], 'new_element_id' => $new_id );
+		return array(
+			'duplicated'     => true,
+			'source_id'      => (string) $args['element_id'],
+			'new_element_id' => $new_id,
+		);
 	}
 
 	public function find_and_replace_text( $args ) {
@@ -791,13 +851,20 @@ class Open_MCP_Module_Elementor {
 		$count    = 0;
 		$updated  = $this->replace_strings_recursive( $elements, (string) $args['search'], (string) $args['replace'], $count );
 		if ( 0 === $count ) {
-			return array( 'updated' => false, 'replacements' => 0 );
+			return array(
+				'updated'      => false,
+				'replacements' => 0,
+			);
 		}
 		$res = $this->save_elements( $post_id, $updated );
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'updated' => true, 'post_id' => $post_id, 'replacements' => $count );
+		return array(
+			'updated'      => true,
+			'post_id'      => $post_id,
+			'replacements' => $count,
+		);
 	}
 
 	public function get_page_settings( $args ) {
@@ -805,7 +872,7 @@ class Open_MCP_Module_Elementor {
 		return array(
 			'post_id'       => $post_id,
 			'wp_template'   => get_post_meta( $post_id, '_wp_page_template', true ),
-			'page_settings' => get_post_meta( $post_id, '_elementor_page_settings', true ) ?: array(),
+			'page_settings' => is_array( get_post_meta( $post_id, '_elementor_page_settings', true ) ) ? get_post_meta( $post_id, '_elementor_page_settings', true ) : array(),
 		);
 	}
 
@@ -814,19 +881,25 @@ class Open_MCP_Module_Elementor {
 		if ( isset( $args['page_settings'] ) && is_array( $args['page_settings'] ) ) {
 			$current = get_post_meta( $post_id, '_elementor_page_settings', true );
 			$merged  = array_merge( is_array( $current ) ? $current : array(), $args['page_settings'] );
-			update_post_meta( $post_id, '_elementor_page_settings', $merged );
+			update_post_meta( $post_id, '_elementor_page_settings', wp_slash( $merged ) );
 		}
 		if ( ! empty( $args['wp_template'] ) ) {
 			update_post_meta( $post_id, '_wp_page_template', sanitize_text_field( (string) $args['wp_template'] ) );
 		}
 		$this->flush_elementor_css( $post_id );
-		return array( 'updated' => true, 'post_id' => $post_id );
+		return array(
+			'updated' => true,
+			'post_id' => $post_id,
+		);
 	}
 
 	public function get_kit_styles() {
 		$kit_id = (int) get_option( 'elementor_active_kit', 0 );
 		if ( ! $kit_id ) {
-			return array( 'active_kit_id' => 0, 'settings' => array() );
+			return array(
+				'active_kit_id' => 0,
+				'settings'      => array(),
+			);
 		}
 		$settings = get_post_meta( $kit_id, '_elementor_page_settings', true );
 		return array(
@@ -859,6 +932,9 @@ class Open_MCP_Module_Elementor {
 	public function clear_css_cache( $args ) {
 		$post_id = ! empty( $args['post_id'] ) ? absint( $args['post_id'] ) : 0;
 		$this->flush_elementor_css( $post_id );
-		return array( 'cleared' => true, 'post_id' => $post_id );
+		return array(
+			'cleared' => true,
+			'post_id' => $post_id,
+		);
 	}
 }

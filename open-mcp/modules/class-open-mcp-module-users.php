@@ -37,7 +37,10 @@ class Open_MCP_Module_Users {
 					'properties' => array(
 						'role'   => array( 'type' => 'string' ),
 						'search' => array( 'type' => 'string' ),
-						'number' => array( 'type' => 'integer', 'default' => 30 ),
+						'number' => array(
+							'type'    => 'integer',
+							'default' => 30,
+						),
 					),
 				),
 				'callback'    => array( $this, 'users_list' ),
@@ -67,7 +70,10 @@ class Open_MCP_Module_Users {
 						'username'     => array( 'type' => 'string' ),
 						'email'        => array( 'type' => 'string' ),
 						'password'     => array( 'type' => 'string' ),
-						'role'         => array( 'type' => 'string', 'default' => 'subscriber' ),
+						'role'         => array(
+							'type'    => 'string',
+							'default' => 'subscriber',
+						),
 						'display_name' => array( 'type' => 'string' ),
 					),
 				),
@@ -108,7 +114,10 @@ class Open_MCP_Module_Users {
 				'name'        => 'users_list_roles',
 				'description' => 'List all registered WordPress roles and their names.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'list_roles' ),
 			),
 			array(
@@ -140,6 +149,7 @@ class Open_MCP_Module_Users {
 				'name'        => 'users_set_meta',
 				'description' => 'Set a non-sensitive user meta value.',
 				'read_only'   => false,
+				'dangerous'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
 					'required'   => array( 'user_id', 'key', 'value' ),
@@ -155,7 +165,10 @@ class Open_MCP_Module_Users {
 				'name'        => 'users_count',
 				'description' => 'Return total user counts broken down by role.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'users_count' ),
 			),
 		);
@@ -240,7 +253,10 @@ class Open_MCP_Module_Users {
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
-		return array( 'updated' => true, 'user_id' => $res );
+		return array(
+			'updated' => true,
+			'user_id' => $res,
+		);
 	}
 
 	public function users_delete( $args ) {
@@ -276,7 +292,7 @@ class Open_MCP_Module_Users {
 		if ( stripos( $key, 'capabilities' ) !== false || stripos( $key, 'session' ) !== false || stripos( $key, 'password' ) !== false ) {
 			return new WP_Error( 'restricted_key', 'Restricted user meta key.' );
 		}
-		update_user_meta( absint( $args['user_id'] ), $key, $args['value'] );
+		update_user_meta( absint( $args['user_id'] ), $key, wp_slash( $args['value'] ) );
 		return array( 'updated' => true );
 	}
 

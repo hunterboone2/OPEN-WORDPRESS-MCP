@@ -44,7 +44,7 @@ class Open_MCP_Module_Playground {
 			array(
 				'name'        => 'playground_render_shortcode',
 				'description' => 'Render any WordPress shortcode string and inspect its HTML output.',
-				'read_only'   => true,
+				'read_only'   => false,
 				'inputSchema' => array(
 					'type'       => 'object',
 					'required'   => array( 'shortcode' ),
@@ -106,7 +106,12 @@ class Open_MCP_Module_Playground {
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'limit' => array( 'type' => 'integer', 'default' => 25 ) ),
+					'properties' => array(
+						'limit' => array(
+							'type'    => 'integer',
+							'default' => 25,
+						),
+					),
 				),
 				'callback'    => array( $this, 'get_logs' ),
 			),
@@ -114,7 +119,10 @@ class Open_MCP_Module_Playground {
 				'name'        => 'playground_mcp_self_test',
 				'description' => 'Run an internal health check on Open MCP tables, modules, tool count, and RPC endpoint.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'mcp_self_test' ),
 			),
 		);
@@ -172,19 +180,37 @@ class Open_MCP_Module_Playground {
 			}
 		}
 		$pattern = (string) $args['pattern'];
+		if ( strlen( $pattern ) > 1000 || strlen( $subject ) > 200000 ) {
+			return new WP_Error( 'too_large', __( 'Pattern must be under 1,000 characters and text under 200 KB.', 'open-mcp' ) );
+		}
 		$matches = array();
-		$count   = @preg_match_all( $pattern, $subject, $matches );
+		// Cap backtracking so a catastrophic pattern fails fast instead of hanging the request.
+		$prev_limit = ini_get( 'pcre.backtrack_limit' );
+		ini_set( 'pcre.backtrack_limit', '100000' ); // phpcs:ignore WordPress.PHP.IniSet.Risky
+		set_error_handler( '__return_true' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_set_error_handler -- Turn invalid-pattern warnings into a WP_Error.
+		$count = preg_match_all( $pattern, $subject, $matches );
+		restore_error_handler();
+		ini_set( 'pcre.backtrack_limit', (string) $prev_limit ); // phpcs:ignore WordPress.PHP.IniSet.Risky
+		if ( false === $count && PREG_BACKTRACK_LIMIT_ERROR === preg_last_error() ) {
+			return new WP_Error( 'regex_too_complex', __( 'The pattern backtracked too much and was stopped.', 'open-mcp' ) );
+		}
 		if ( false === $count ) {
 			return new WP_Error( 'invalid_regex', 'Invalid PCRE regex pattern. Make sure to include delimiters like /pattern/i.' );
 		}
-		return array( 'count' => $count, 'matches' => $matches[0] );
+		return array(
+			'count'   => $count,
+			'matches' => $matches[0],
+		);
 	}
 
 	public function inspect_hooks( $args ) {
 		global $wp_filter;
 		$hook = sanitize_text_field( (string) $args['hook'] );
 		if ( ! isset( $wp_filter[ $hook ] ) ) {
-			return array( 'hook' => $hook, 'callbacks' => array() );
+			return array(
+				'hook'      => $hook,
+				'callbacks' => array(),
+			);
 		}
 		$list = array();
 		foreach ( $wp_filter[ $hook ]->callbacks as $priority => $cbs ) {
@@ -198,10 +224,17 @@ class Open_MCP_Module_Playground {
 				} else {
 					$name = 'Closure';
 				}
-				$list[] = array( 'priority' => (int) $priority, 'callback' => $name, 'accepted_args' => (int) $cb['accepted_args'] );
+				$list[] = array(
+					'priority'      => (int) $priority,
+					'callback'      => $name,
+					'accepted_args' => (int) $cb['accepted_args'],
+				);
 			}
 		}
-		return array( 'hook' => $hook, 'callbacks' => $list );
+		return array(
+			'hook'      => $hook,
+			'callbacks' => $list,
+		);
 	}
 
 	public function eval_template_tags( $args ) {
@@ -224,7 +257,7 @@ class Open_MCP_Module_Playground {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_logs';
 		$limit = min( 100, max( 1, isset( $args['limit'] ) ? absint( $args['limit'] ) : 25 ) );
-		return $wpdb->get_results( $wpdb->prepare( "SELECT id, tool_name, status, duration_ms, created_at FROM {$table} ORDER BY id DESC LIMIT %d", $limit ), ARRAY_A );
+		return $wpdb->get_results( $wpdb->prepare( 'SELECT id, tool_name, status, duration_ms, created_at FROM %i ORDER BY id DESC LIMIT %d', $table, $limit ), ARRAY_A );
 	}
 
 	public function mcp_self_test() {

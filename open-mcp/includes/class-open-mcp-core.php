@@ -49,6 +49,44 @@ class Open_MCP_Core {
 	private $active_connection_meta = null;
 
 	/**
+	 * OAuth scopes granted to the current request, or null when not an OAuth request.
+	 *
+	 * @var string[]|null
+	 */
+	private $active_scopes = null;
+
+	/**
+	 * Where the current tool call comes from: 'admin' (wp-admin UI, WP-CLI, other code) or 'mcp' (JSON-RPC endpoint).
+	 *
+	 * @var string
+	 */
+	private $context = 'admin';
+
+	/**
+	 * Option names owned by this plugin (used by upgrade + uninstall).
+	 */
+	const OPTION_NAMES = array(
+		'open_mcp_settings',
+		'open_mcp_db_version',
+		'open_mcp_clients',
+		'open_mcp_models',
+		'open_mcp_connections',
+		'open_mcp_oauth_static',
+		'open_mcp_oauth_clients',
+		'open_mcp_oauth_tokens',
+	);
+
+	/**
+	 * Maximum number of connection records kept.
+	 */
+	const MAX_CONNECTIONS = 50;
+
+	/**
+	 * Cron hook for daily housekeeping.
+	 */
+	const CRON_HOOK = 'open_mcp_daily_cleanup';
+
+	/**
 	 * Singleton accessor.
 	 *
 	 * @return Open_MCP_Core
@@ -67,15 +105,19 @@ class Open_MCP_Core {
 	 */
 	public static function default_settings() {
 		return array(
-			'enabled'            => true,
-			'bearer_token'       => '',
-			'allow_app_password' => true,
-			'allow_query_token'  => false,
-			'read_only_mode'     => false,
-			'require_approval'   => false,
-			'audit_logging'      => true,
-			'cors_origins'       => '*',
-			'enabled_modules'    => array(
+			'enabled'                    => true,
+			'bearer_token_hash'          => '',
+			'bearer_token_hint'          => '',
+			'allow_app_password'         => true,
+			'allow_query_token'          => false,
+			'read_only_mode'             => false,
+			'require_approval'           => false,
+			'audit_logging'              => true,
+			'log_retention_days'         => 30,
+			'allow_dangerous_tools'      => false,
+			'cors_origins'               => '',
+			'oauth_static_redirect_uris' => '',
+			'enabled_modules'            => array(
 				'content'        => true,
 				'editor'         => true,
 				'elementor'      => true,
@@ -97,7 +139,27 @@ class Open_MCP_Core {
 	/**
 	 * Activation: create custom tables and initialize settings/token.
 	 */
-	public static function activate() {
+	public static function activate( $network_wide = false ) {
+		if ( is_multisite() && $network_wide ) {
+			foreach ( get_sites(
+				array(
+					'fields' => 'ids',
+					'number' => 0,
+				)
+			) as $site_id ) {
+				switch_to_blog( $site_id );
+				self::install_site();
+				restore_current_blog();
+			}
+			return;
+		}
+		self::install_site();
+	}
+
+	/**
+	 * Create tables, migrate settings, and schedule housekeeping for the current site.
+	 */
+	public static function install_site() {
 		global $wpdb;
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
@@ -111,6 +173,7 @@ class Open_MCP_Core {
 			status VARCHAR(20) NOT NULL DEFAULT 'ok',
 			duration_ms INT(11) NOT NULL DEFAULT 0,
 			user_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			client VARCHAR(120) NOT NULL DEFAULT '',
 			request_args LONGTEXT NULL,
 			response_summary LONGTEXT NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -170,12 +233,92 @@ class Open_MCP_Core {
 		$settings = get_option( 'open_mcp_settings', array() );
 		$defaults = self::default_settings();
 		$merged   = wp_parse_args( is_array( $settings ) ? $settings : array(), $defaults );
-		if ( empty( $merged['bearer_token'] ) ) {
-			$merged['bearer_token'] = 'omcp_' . wp_generate_password( 40, false, false );
+
+		// 2.5.2 migration: store the master token as a hash only.
+		if ( ! empty( $merged['bearer_token'] ) ) {
+			$merged['bearer_token_hash'] = self::hash_token( (string) $merged['bearer_token'] );
+			$merged['bearer_token_hint'] = substr( (string) $merged['bearer_token'], -4 );
+		}
+		unset( $merged['bearer_token'] );
+		if ( empty( $merged['bearer_token_hash'] ) ) {
+			$token                       = 'omcp_' . wp_generate_password( 40, false, false );
+			$merged['bearer_token_hash'] = self::hash_token( $token );
+			$merged['bearer_token_hint'] = substr( $token, -4 );
 		}
 		update_option( 'open_mcp_settings', $merged );
+
+		// 2.5.2 migration: hash per-client tokens.
+		$clients = get_option( 'open_mcp_clients', array() );
+		if ( is_array( $clients ) ) {
+			foreach ( $clients as $cid => $client ) {
+				if ( ! empty( $client['token'] ) ) {
+					$clients[ $cid ]['token_hash'] = self::hash_token( (string) $client['token'] );
+					$clients[ $cid ]['token_hint'] = substr( (string) $client['token'], -4 );
+					unset( $clients[ $cid ]['token'] );
+				}
+			}
+			update_option( 'open_mcp_clients', $clients, false );
+		}
+
+		// 2.5.2 migration: hash OAuth client secrets (static + dynamically registered).
+		$static = get_option( 'open_mcp_oauth_static', array() );
+		if ( is_array( $static ) && ! empty( $static['client_secret'] ) ) {
+			$static['secret_hash'] = self::hash_token( (string) $static['client_secret'] );
+			$static['secret_hint'] = substr( (string) $static['client_secret'], -4 );
+			unset( $static['client_secret'] );
+			update_option( 'open_mcp_oauth_static', $static );
+		}
+		$dcr = get_option( 'open_mcp_oauth_clients', array() );
+		if ( is_array( $dcr ) ) {
+			foreach ( $dcr as $cid => $c ) {
+				if ( ! empty( $c['client_secret'] ) ) {
+					$dcr[ $cid ]['secret_hash'] = self::hash_token( (string) $c['client_secret'] );
+					unset( $dcr[ $cid ]['client_secret'] );
+				}
+			}
+			update_option( 'open_mcp_oauth_clients', $dcr, false );
+		}
+
+		// Large or frequently-written options should never be autoloaded.
+		foreach ( array( 'open_mcp_connections', 'open_mcp_oauth_clients', 'open_mcp_oauth_tokens', 'open_mcp_models' ) as $opt ) {
+			$val = get_option( $opt, null );
+			if ( null !== $val ) {
+				delete_option( $opt );
+				add_option( $opt, $val, '', false );
+			}
+		}
+
 		update_option( 'open_mcp_db_version', OPEN_MCP_VERSION );
-		flush_rewrite_rules();
+
+		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
+			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', self::CRON_HOOK );
+		}
+	}
+
+	/**
+	 * Hash a bearer secret for storage. Tokens are long random strings, so a fast hash is appropriate.
+	 *
+	 * @param string $token Plain token.
+	 * @return string
+	 */
+	public static function hash_token( $token ) {
+		return hash( 'sha256', (string) $token );
+	}
+
+	/**
+	 * Daily housekeeping: prune audit logs, expired OAuth tokens and stale dynamic clients.
+	 */
+	public function daily_cleanup() {
+		global $wpdb;
+		$settings = $this->get_settings();
+		$days     = max( 1, absint( $settings['log_retention_days'] ) );
+		$table    = $wpdb->prefix . 'open_mcp_logs';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE created_at < %s', $table, gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS ) ) );
+
+		if ( $this->oauth ) {
+			$this->oauth->purge_stale();
+		}
 	}
 
 	/**
@@ -187,10 +330,23 @@ class Open_MCP_Core {
 		}
 		$this->booted = true;
 
-		// Ensure tables exist if upgraded without reactivation.
+		// Ensure tables exist and data is migrated if upgraded without reactivation.
 		if ( get_option( 'open_mcp_db_version' ) !== OPEN_MCP_VERSION ) {
-			self::activate();
+			self::install_site();
 		}
+
+		add_action( self::CRON_HOOK, array( $this, 'daily_cleanup' ) );
+		add_action(
+			'wp_initialize_site',
+			function ( $site ) {
+				if ( is_plugin_active_for_network( plugin_basename( OPEN_MCP_FILE ) ) ) {
+					switch_to_blog( $site->blog_id );
+					self::install_site();
+					restore_current_blog();
+				}
+			},
+			20
+		);
 
 		$this->register_default_resources_and_prompts();
 		$this->load_labs_modules();
@@ -230,6 +386,128 @@ class Open_MCP_Core {
 	}
 
 	/**
+	 * Settings safe to send to the admin UI (no secret hashes).
+	 *
+	 * @return array
+	 */
+	public function get_public_settings() {
+		$s = $this->get_settings();
+		unset( $s['bearer_token_hash'] );
+		$s['bearer_token_masked'] = '' !== $s['bearer_token_hint'] ? 'omcp_' . str_repeat( '•', 12 ) . $s['bearer_token_hint'] : '';
+		return $s;
+	}
+
+	/**
+	 * Set where tool calls originate from for this request.
+	 *
+	 * @param string $context 'admin' or 'mcp'.
+	 */
+	public function set_context( $context ) {
+		$this->context = ( 'mcp' === $context ) ? 'mcp' : 'admin';
+	}
+
+	/**
+	 * Whether a tool should be treated as read-only for the current caller, and why.
+	 *
+	 * @return string Empty string if writes are allowed, otherwise the reason.
+	 */
+	private function read_only_reason() {
+		$settings = $this->get_settings();
+		if ( ! empty( $settings['read_only_mode'] ) ) {
+			return __( 'Read-Only Mode is enabled in Open MCP settings', 'open-mcp' );
+		}
+		if ( is_array( $this->active_client ) && isset( $this->active_client['permission_mode'] ) && 'read_only' === $this->active_client['permission_mode'] ) {
+			return __( 'per-client Read-Only mode is enabled for this MCP client', 'open-mcp' );
+		}
+		if ( is_array( $this->active_scopes ) && ! in_array( 'mcp:write', $this->active_scopes, true ) ) {
+			return __( 'this OAuth token was only granted the mcp:read scope', 'open-mcp' );
+		}
+		return '';
+	}
+
+	/**
+	 * Whether MCP writes must go through the Web Editor approval queue.
+	 *
+	 * @return bool
+	 */
+	public function is_approval_mode() {
+		$settings = $this->get_settings();
+		return ! empty( $settings['require_approval'] );
+	}
+
+	/**
+	 * Validate tool arguments against the tool's inputSchema (required keys + top-level types).
+	 *
+	 * @param array $tool Tool definition.
+	 * @param array $args Arguments (coerced in place).
+	 * @return true|WP_Error
+	 */
+	private function validate_args( $tool, &$args ) {
+		$schema = isset( $tool['inputSchema'] ) && is_array( $tool['inputSchema'] ) ? $tool['inputSchema'] : array();
+		$props  = isset( $schema['properties'] ) && is_array( $schema['properties'] ) ? $schema['properties'] : array();
+		$req    = isset( $schema['required'] ) && is_array( $schema['required'] ) ? $schema['required'] : array();
+
+		foreach ( $req as $key ) {
+			if ( ! array_key_exists( $key, $args ) || null === $args[ $key ] ) {
+				/* translators: %s: argument name. */
+				return new WP_Error( 'open_mcp_invalid_params', sprintf( __( 'Missing required argument "%s".', 'open-mcp' ), $key ) );
+			}
+		}
+
+		foreach ( $props as $key => $def ) {
+			if ( ! array_key_exists( $key, $args ) || ! is_array( $def ) || empty( $def['type'] ) || null === $args[ $key ] ) {
+				continue;
+			}
+			$val  = $args[ $key ];
+			$type = $def['type'];
+			$ok   = true;
+			switch ( $type ) {
+				case 'integer':
+					if ( is_string( $val ) && preg_match( '/^-?\d+$/', $val ) ) {
+						$args[ $key ] = (int) $val;
+					} elseif ( is_float( $val ) && floor( $val ) === $val ) {
+						$args[ $key ] = (int) $val;
+					} else {
+						$ok = is_int( $val );
+					}
+					break;
+				case 'number':
+					if ( is_string( $val ) && is_numeric( $val ) ) {
+						$args[ $key ] = $val + 0;
+					} else {
+						$ok = is_int( $val ) || is_float( $val );
+					}
+					break;
+				case 'boolean':
+					if ( in_array( $val, array( 'true', 'false', 0, 1, '0', '1' ), true ) ) {
+						$args[ $key ] = filter_var( $val, FILTER_VALIDATE_BOOLEAN );
+					} else {
+						$ok = is_bool( $val );
+					}
+					break;
+				case 'string':
+					if ( is_int( $val ) || is_float( $val ) ) {
+						$args[ $key ] = (string) $val;
+					} else {
+						$ok = is_string( $val );
+					}
+					break;
+				case 'array':
+					$ok = is_array( $val ) && ( array() === $val || array_keys( $val ) === range( 0, count( $val ) - 1 ) );
+					break;
+				case 'object':
+					$ok = is_array( $val ) || is_object( $val );
+					break;
+			}
+			if ( ! $ok ) {
+				/* translators: 1: argument name, 2: expected JSON type. */
+				return new WP_Error( 'open_mcp_invalid_params', sprintf( __( 'Argument "%1$s" must be of type %2$s.', 'open-mcp' ), $key, is_string( $type ) ? $type : 'valid' ) );
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Update plugin settings.
 	 *
 	 * @param array $new_settings Settings to merge.
@@ -252,7 +530,12 @@ class Open_MCP_Core {
 	 */
 	public function rotate_token() {
 		$token = 'omcp_' . wp_generate_password( 40, false, false );
-		$this->update_settings( array( 'bearer_token' => $token ) );
+		$this->update_settings(
+			array(
+				'bearer_token_hash' => self::hash_token( $token ),
+				'bearer_token_hint' => substr( $token, -4 ),
+			)
+		);
 		return $token;
 	}
 
@@ -297,7 +580,7 @@ class Open_MCP_Core {
 			$count = 0;
 			foreach ( $this->tools as $tool ) {
 				if ( $tool['module'] === $id ) {
-					$count++;
+					++$count;
 				}
 			}
 			$out[ $id ] = array(
@@ -353,18 +636,24 @@ class Open_MCP_Core {
 			return;
 		}
 		$name = sanitize_key( str_replace( '-', '_', $definition['name'] ) );
+		if ( ! isset( $definition['destructive'] ) ) {
+			$definition['destructive'] = empty( $definition['read_only'] ) && (bool) preg_match( '/_(delete|trash|remove|restore|set_data|merge|deactivate|unschedule|flush|clear|spam|reject|undo)/', $name );
+		}
 		$this->tools[ $name ] = wp_parse_args(
 			$definition,
 			array(
-				'name'        => $name,
-				'module'      => 'core',
-				'description' => '',
-				'read_only'   => true,
-				'inputSchema' => array(
+				'name'           => $name,
+				'module'         => 'core',
+				'description'    => '',
+				'read_only'      => true,
+				'dangerous'      => false,
+				'destructive'    => false,
+				'approval_aware' => false,
+				'inputSchema'    => array(
 					'type'       => 'object',
 					'properties' => new stdClass(),
 				),
-				'callback'    => null,
+				'callback'       => null,
 			)
 		);
 	}
@@ -397,27 +686,52 @@ class Open_MCP_Core {
 		$start    = microtime( true );
 		$settings = $this->get_settings();
 		$tools    = $this->get_tools( false );
+		$args     = is_array( $args ) ? $args : array();
 
 		if ( ! isset( $tools[ $name ] ) ) {
-			return new WP_Error( 'open_mcp_tool_not_found', sprintf( 'Tool "%s" is not registered or its module is disabled.', $name ) );
+			/* translators: %s: tool name. */
+			return new WP_Error( 'open_mcp_tool_not_found', sprintf( __( 'Tool "%s" is not registered or its module is disabled.', 'open-mcp' ), $name ) );
 		}
 
 		$tool = $tools[ $name ];
 
-		$client_ro = ( is_array( $this->active_client ) && isset( $this->active_client['permission_mode'] ) && 'read_only' === $this->active_client['permission_mode'] );
-		if ( ( ! empty( $settings['read_only_mode'] ) || $client_ro ) && empty( $tool['read_only'] ) ) {
-			$reason = $client_ro ? 'per-client Read-Only mode is enabled for this MCP client' : 'Read-Only Mode is enabled in Open MCP settings';
-			$err    = new WP_Error( 'open_mcp_read_only', sprintf( 'Tool "%s" is blocked because %s.', $name, $reason ) );
+		if ( ! empty( $tool['dangerous'] ) && empty( $settings['allow_dangerous_tools'] ) ) {
+			/* translators: %s: tool name. */
+			$err = new WP_Error( 'open_mcp_dangerous_disabled', sprintf( __( 'Tool "%s" is an advanced tool and is disabled. An administrator can enable "Advanced (dangerous) tools" in Open MCP settings.', 'open-mcp' ), $name ) );
 			$this->log_call( $name, 'tools/call', 'blocked', 0, $args, $err->get_error_message() );
 			return $err;
 		}
 
+		if ( empty( $tool['read_only'] ) ) {
+			$reason = $this->read_only_reason();
+			if ( '' !== $reason ) {
+				/* translators: 1: tool name, 2: reason. */
+				$err = new WP_Error( 'open_mcp_read_only', sprintf( __( 'Tool "%1$s" is blocked because %2$s.', 'open-mcp' ), $name, $reason ) );
+				$this->log_call( $name, 'tools/call', 'blocked', 0, $args, $err->get_error_message() );
+				return $err;
+			}
+
+			if ( 'mcp' === $this->context && $this->is_approval_mode() && empty( $tool['approval_aware'] ) ) {
+				/* translators: %s: tool name. */
+				$err = new WP_Error( 'open_mcp_approval_required', sprintf( __( 'Tool "%s" is blocked because Approval Mode is on for this client. Submit changes with editor_propose_edit (or wp_update_post / editor block tools, which are queued automatically) and an administrator will review them in wp-admin.', 'open-mcp' ), $name ) );
+				$this->log_call( $name, 'tools/call', 'blocked', 0, $args, $err->get_error_message() );
+				return $err;
+			}
+		}
+
+		$valid = $this->validate_args( $tool, $args );
+		if ( is_wp_error( $valid ) ) {
+			$this->log_call( $name, 'tools/call', 'error', 0, $args, $valid->get_error_message() );
+			return $valid;
+		}
+
 		if ( ! is_callable( $tool['callback'] ) ) {
-			return new WP_Error( 'open_mcp_invalid_callback', sprintf( 'Tool "%s" callback is not callable.', $name ) );
+			/* translators: %s: tool name. */
+			return new WP_Error( 'open_mcp_invalid_callback', sprintf( __( 'Tool "%s" callback is not callable.', 'open-mcp' ), $name ) );
 		}
 
 		try {
-			$result   = call_user_func( $tool['callback'], is_array( $args ) ? $args : array() );
+			$result   = call_user_func( $tool['callback'], $args );
 			$duration = (int) round( ( microtime( true ) - $start ) * 1000 );
 
 			if ( is_wp_error( $result ) ) {
@@ -426,9 +740,6 @@ class Open_MCP_Core {
 			}
 
 			$summary = is_string( $result ) ? $result : wp_json_encode( $result );
-			if ( strlen( (string) $summary ) > 1000 ) {
-				$summary = substr( (string) $summary, 0, 1000 ) . '...';
-			}
 			$this->log_call( $name, 'tools/call', 'ok', $duration, $args, $summary );
 			return $result;
 		} catch ( Throwable $e ) {
@@ -439,11 +750,39 @@ class Open_MCP_Core {
 	}
 
 	/**
+	 * Redact secrets and shrink large values before they are written to the audit log.
+	 *
+	 * @param mixed $value Value to clean.
+	 * @param int   $depth Recursion depth.
+	 * @return mixed
+	 */
+	public static function redact_for_log( $value, $depth = 0 ) {
+		if ( $depth > 6 ) {
+			return '[…]';
+		}
+		if ( is_array( $value ) ) {
+			$out = array();
+			foreach ( $value as $k => $v ) {
+				if ( is_string( $k ) && preg_match( '/pass|secret|token|api_?key|auth|base64|private|cookie|nonce/i', $k ) ) {
+					$out[ $k ] = '[redacted]';
+					continue;
+				}
+				$out[ $k ] = self::redact_for_log( $v, $depth + 1 );
+			}
+			return $out;
+		}
+		if ( is_string( $value ) && strlen( $value ) > 500 ) {
+			return substr( $value, 0, 500 ) . '… [' . strlen( $value ) . ' bytes]';
+		}
+		return $value;
+	}
+
+	/**
 	 * Register an MCP Resource.
 	 *
 	 * @param array $resource Resource definition.
 	 */
-	public function register_resource( $resource ) {
+	public function register_resource( $resource ) { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.resourceFound -- MCP terminology.
 		if ( empty( $resource['uri'] ) || empty( $resource['callback'] ) ) {
 			return;
 		}
@@ -597,7 +936,7 @@ class Open_MCP_Core {
 				'callback'    => function () {
 					global $wpdb;
 					$table = $wpdb->prefix . 'open_mcp_edits';
-					return $wpdb->get_results( "SELECT id, post_id, action_type, status, summary, created_at FROM {$table} WHERE status = 'pending' ORDER BY id DESC LIMIT 50", ARRAY_A );
+					return $wpdb->get_results( $wpdb->prepare( "SELECT id, post_id, action_type, status, summary, created_at FROM %i WHERE status = 'pending' ORDER BY id DESC LIMIT 50", $table ), ARRAY_A );
 				},
 			)
 		);
@@ -680,7 +1019,17 @@ class Open_MCP_Core {
 			return;
 		}
 		global $wpdb;
-		$table = $wpdb->prefix . 'open_mcp_logs';
+		$table   = $wpdb->prefix . 'open_mcp_logs';
+		$summary = (string) $summary;
+		if ( strlen( $summary ) > 1000 ) {
+			$summary = substr( $summary, 0, 1000 ) . '...';
+		}
+		if ( is_array( $this->active_connection_meta ) ) {
+			$client = (string) $this->active_connection_meta['key'];
+		} else {
+			$client = 'mcp' === $this->context ? 'wp-session' : 'wp-admin';
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
 		$wpdb->insert(
 			$table,
 			array(
@@ -689,12 +1038,35 @@ class Open_MCP_Core {
 				'status'           => sanitize_text_field( (string) $status ),
 				'duration_ms'      => absint( $duration ),
 				'user_id'          => get_current_user_id(),
-				'request_args'     => wp_json_encode( $args ),
-				'response_summary' => (string) $summary,
+				'client'           => substr( sanitize_text_field( $client ), 0, 120 ),
+				'request_args'     => wp_json_encode( self::redact_for_log( $args ) ),
+				'response_summary' => $summary,
 				'created_at'       => current_time( 'mysql' ),
 			),
-			array( '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s' )
+			array( '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s', '%s' )
 		);
+	}
+
+	/**
+	 * Resolve the WordPress user that token-authenticated requests run as.
+	 *
+	 * Defaults to the lowest-ID administrator; filter `open_mcp_token_user_id` to use a dedicated account.
+	 *
+	 * @param string $auth_method Auth method label.
+	 * @return int
+	 */
+	private function token_user_id( $auth_method ) {
+		$admins = get_users(
+			array(
+				'role'    => 'administrator',
+				'number'  => 1,
+				'orderby' => 'ID',
+				'order'   => 'ASC',
+				'fields'  => 'ID',
+			)
+		);
+		$uid    = ! empty( $admins[0] ) ? (int) $admins[0] : 0;
+		return (int) apply_filters( 'open_mcp_token_user_id', $uid, $auth_method );
 	}
 
 	/**
@@ -707,18 +1079,20 @@ class Open_MCP_Core {
 		$settings = $this->get_settings();
 
 		if ( empty( $settings['enabled'] ) ) {
-			return new WP_Error( 'open_mcp_disabled', 'Open MCP server is currently disabled.', array( 'status' => 503 ) );
+			return new WP_Error( 'open_mcp_disabled', __( 'Open MCP server is currently disabled.', 'open-mcp' ), array( 'status' => 503 ) );
 		}
 
-		// 1. Logged-in administrator (used by wp-admin Playground / Application Passwords).
+		// 1. Logged-in administrator (wp-admin Playground with REST nonce, or Application Passwords).
 		if ( is_user_logged_in() && current_user_can( 'manage_options' ) ) {
-			return true;
+			$via_app_password = (bool) did_action( 'application_password_did_authenticate' );
+			if ( ! $via_app_password || ! empty( $settings['allow_app_password'] ) ) {
+				return true;
+			}
+			return new WP_Error( 'open_mcp_app_password_disabled', __( 'Application Password authentication is disabled in Open MCP settings.', 'open-mcp' ), array( 'status' => 401 ) );
 		}
 
 		// 2. Bearer token or X-Open-MCP-Token header.
-		$expected = isset( $settings['bearer_token'] ) ? (string) $settings['bearer_token'] : '';
-		$provided = '';
-
+		$provided    = '';
 		$auth_header = $request->get_header( 'authorization' );
 		if ( is_string( $auth_header ) && stripos( $auth_header, 'Bearer ' ) === 0 ) {
 			$provided = trim( substr( $auth_header, 7 ) );
@@ -738,40 +1112,33 @@ class Open_MCP_Core {
 			}
 		}
 
-		if ( '' !== $expected && '' !== $provided && hash_equals( $expected, $provided ) ) {
-			$ua = is_string( $request->get_header( 'user-agent' ) ) ? sanitize_text_field( $request->get_header( 'user-agent' ) ) : 'MCP Client';
-			$this->active_connection_meta = array(
-				'key'         => 'master_' . substr( md5( $ua ), 0, 10 ),
-				'name'        => $this->guess_client_name_from_ua( $ua, 'Master Token Client' ),
-				'auth_method' => 'Master Token',
-				'ref_id'      => 'master',
-				'user_agent'  => $ua,
-			);
-			$this->record_connection( $this->active_connection_meta );
-			// Elevate context to first administrator so WP capability checks inside tools work cleanly.
-			$admins = get_users(
-				array(
-					'role'   => 'administrator',
-					'number' => 1,
-					'fields' => 'ID',
-				)
-			);
-			if ( ! empty( $admins[0] ) ) {
-				wp_set_current_user( (int) $admins[0] );
-			}
-			return true;
-		}
+		$ua = is_string( $request->get_header( 'user-agent' ) ) ? sanitize_text_field( $request->get_header( 'user-agent' ) ) : '';
 
-		// 3. Per-client Bearer tokens from Models & Clients tab.
 		if ( '' !== $provided ) {
-			$clients = $this->get_clients();
-			foreach ( $clients as $cid => $client ) {
-				if ( empty( $client['enabled'] ) || empty( $client['token'] ) ) {
+			$provided_hash = self::hash_token( $provided );
+
+			// 2a. Master token.
+			$expected = isset( $settings['bearer_token_hash'] ) ? (string) $settings['bearer_token_hash'] : '';
+			if ( '' !== $expected && hash_equals( $expected, $provided_hash ) ) {
+				$this->active_connection_meta = array(
+					'key'         => 'master_' . substr( md5( $ua ), 0, 10 ),
+					'name'        => $this->guess_client_name_from_ua( $ua, 'Master Token Client' ),
+					'auth_method' => 'Master Token',
+					'ref_id'      => 'master',
+					'user_agent'  => $ua,
+				);
+				$this->record_connection( $this->active_connection_meta );
+				wp_set_current_user( $this->token_user_id( 'master' ) );
+				return true;
+			}
+
+			// 2b. Per-client tokens from the Models & Clients tab.
+			foreach ( $this->get_clients() as $cid => $client ) {
+				if ( empty( $client['enabled'] ) || empty( $client['token_hash'] ) ) {
 					continue;
 				}
-				if ( hash_equals( (string) $client['token'], $provided ) ) {
+				if ( hash_equals( (string) $client['token_hash'], $provided_hash ) ) {
 					$this->active_client          = $client;
-					$ua                           = is_string( $request->get_header( 'user-agent' ) ) ? sanitize_text_field( $request->get_header( 'user-agent' ) ) : '';
 					$this->active_connection_meta = array(
 						'key'         => 'client_' . $cid,
 						'name'        => $client['name'],
@@ -780,55 +1147,41 @@ class Open_MCP_Core {
 						'user_agent'  => $ua,
 					);
 					$this->record_connection( $this->active_connection_meta );
-					$clients[ $cid ]['last_seen'] = current_time( 'mysql' );
-					$clients[ $cid ]['call_count']= isset( $client['call_count'] ) ? ( (int) $client['call_count'] + 1 ) : 1;
-					update_option( 'open_mcp_clients', $clients );
+					wp_set_current_user( $this->token_user_id( 'client' ) );
+					return true;
+				}
+			}
 
-					$admins = get_users(
-						array(
-							'role'   => 'administrator',
-							'number' => 1,
-							'fields' => 'ID',
-						)
+			// 2c. OAuth 2.1 access token.
+			if ( $this->oauth ) {
+				$info = $this->oauth->validate_access_token( $provided );
+				if ( is_array( $info ) ) {
+					$ocid                         = (string) $info['client_id'];
+					$this->active_scopes          = $info['scopes'];
+					$this->active_connection_meta = array(
+						'key'         => 'oauth_' . sanitize_key( $ocid ),
+						'name'        => ! empty( $info['client_name'] ) ? $info['client_name'] : $this->guess_client_name_from_ua( $ua, 'OAuth 2.1 Client' ),
+						'auth_method' => 'OAuth 2.1',
+						'ref_id'      => $ocid,
+						'user_agent'  => $ua,
 					);
-					if ( ! empty( $admins[0] ) ) {
-						wp_set_current_user( (int) $admins[0] );
-					}
+					$this->record_connection( $this->active_connection_meta );
+					wp_set_current_user( (int) $info['user_id'] );
 					return true;
 				}
 			}
 		}
 
-		// 4. OAuth 2.1 access token (Gemini Custom Connected Apps / OAuth MCP clients).
-		if ( '' !== $provided && $this->oauth ) {
-			$oauth_uid = $this->oauth->validate_access_token( $provided );
-			if ( false !== $oauth_uid ) {
-				$oauth_info = method_exists( $this->oauth, 'get_token_info' ) ? $this->oauth->get_token_info( $provided ) : array();
-				$ocid       = ! empty( $oauth_info['client_id'] ) ? (string) $oauth_info['client_id'] : 'oauth_client';
-				$ua         = is_string( $request->get_header( 'user-agent' ) ) ? sanitize_text_field( $request->get_header( 'user-agent' ) ) : '';
-				$this->active_connection_meta = array(
-					'key'         => 'oauth_' . sanitize_key( $ocid ),
-					'name'        => ! empty( $oauth_info['client_name'] ) ? $oauth_info['client_name'] : $this->guess_client_name_from_ua( $ua, 'OAuth 2.1 Client' ),
-					'auth_method' => 'OAuth 2.1',
-					'ref_id'      => $ocid,
-					'user_agent'  => $ua,
-				);
-				$this->record_connection( $this->active_connection_meta );
-				wp_set_current_user( (int) $oauth_uid );
-				return true;
-			}
-		}
-
-		header( 'WWW-Authenticate: Bearer resource_metadata="' . untrailingslashit( home_url() ) . '/.well-known/oauth-protected-resource"' );
+		header( 'WWW-Authenticate: Bearer resource_metadata="' . esc_url_raw( untrailingslashit( home_url() ) . '/.well-known/oauth-protected-resource' ) . '"' );
 		return new WP_Error(
 			'open_mcp_unauthorized',
-			'Unauthorized. Provide a valid Authorization: Bearer <token> header or WordPress Application Password.',
+			__( 'Unauthorized. Provide a valid Authorization: Bearer <token> header or WordPress Application Password.', 'open-mcp' ),
 			array( 'status' => 401 )
 		);
 	}
 
 	/**
-	 * Get all configured MCP clients.
+	 * Get all configured MCP clients (with token hashes; never sent to the browser).
 	 *
 	 * @return array
 	 */
@@ -838,15 +1191,35 @@ class Open_MCP_Core {
 	}
 
 	/**
+	 * Clients for display: hashes removed, usage stats merged in from connection records.
+	 *
+	 * @return array
+	 */
+	public function get_clients_for_ui() {
+		$conns = get_option( 'open_mcp_connections', array() );
+		$conns = is_array( $conns ) ? $conns : array();
+		$out   = array();
+		foreach ( $this->get_clients() as $cid => $client ) {
+			unset( $client['token_hash'], $client['token'] );
+			$ckey                   = 'client_' . $cid;
+			$client['call_count']   = isset( $conns[ $ckey ]['call_count'] ) ? (int) $conns[ $ckey ]['call_count'] : ( isset( $client['call_count'] ) ? (int) $client['call_count'] : 0 );
+			$client['last_seen']    = isset( $conns[ $ckey ]['last_seen'] ) ? (string) $conns[ $ckey ]['last_seen'] : ( isset( $client['last_seen'] ) ? (string) $client['last_seen'] : '' );
+			$client['token_masked'] = ! empty( $client['token_hint'] ) ? 'omcp_cli_' . str_repeat( '•', 12 ) . $client['token_hint'] : '';
+			$out[]                  = $client;
+		}
+		return $out;
+	}
+
+	/**
 	 * Create or update an MCP client.
 	 *
 	 * @param array $data Client fields.
-	 * @return array|WP_Error
+	 * @return array|WP_Error Client for display; includes plain `token` only when a new token was issued.
 	 */
 	public function save_client( $data ) {
 		$name = isset( $data['name'] ) ? sanitize_text_field( (string) $data['name'] ) : '';
 		if ( '' === $name ) {
-			return new WP_Error( 'invalid_client', 'Client name is required.' );
+			return new WP_Error( 'invalid_client', __( 'Client name is required.', 'open-mcp' ) );
 		}
 		$clients  = $this->get_clients();
 		$id       = ! empty( $data['id'] ) ? sanitize_key( (string) $data['id'] ) : 'cli_' . strtolower( wp_generate_password( 10, false, false ) );
@@ -856,6 +1229,11 @@ class Open_MCP_Core {
 			$mode = 'full';
 		}
 
+		$new_token = '';
+		if ( empty( $existing['token_hash'] ) ) {
+			$new_token = 'omcp_cli_' . wp_generate_password( 36, false, false );
+		}
+
 		$client = array(
 			'id'              => $id,
 			'name'            => $name,
@@ -863,14 +1241,18 @@ class Open_MCP_Core {
 			'type'            => ! empty( $data['type'] ) ? sanitize_key( (string) $data['type'] ) : 'custom',
 			'permission_mode' => $mode,
 			'enabled'         => isset( $data['enabled'] ) ? (bool) $data['enabled'] : true,
-			'token'           => ! empty( $existing['token'] ) ? $existing['token'] : 'omcp_cli_' . wp_generate_password( 36, false, false ),
-			'call_count'      => isset( $existing['call_count'] ) ? (int) $existing['call_count'] : 0,
-			'last_seen'       => isset( $existing['last_seen'] ) ? (string) $existing['last_seen'] : '',
+			'token_hash'      => '' !== $new_token ? self::hash_token( $new_token ) : $existing['token_hash'],
+			'token_hint'      => '' !== $new_token ? substr( $new_token, -4 ) : ( isset( $existing['token_hint'] ) ? $existing['token_hint'] : '' ),
 			'created_at'      => isset( $existing['created_at'] ) ? (string) $existing['created_at'] : current_time( 'mysql' ),
 		);
 
 		$clients[ $id ] = $client;
-		update_option( 'open_mcp_clients', $clients );
+		update_option( 'open_mcp_clients', $clients, false );
+
+		unset( $client['token_hash'] );
+		if ( '' !== $new_token ) {
+			$client['token'] = $new_token;
+		}
 		return $client;
 	}
 
@@ -878,17 +1260,22 @@ class Open_MCP_Core {
 	 * Rotate an individual MCP client token.
 	 *
 	 * @param string $id Client ID.
-	 * @return array|WP_Error
+	 * @return array|WP_Error Client including the new plain `token` (shown once).
 	 */
 	public function rotate_client_token( $id ) {
 		$id      = sanitize_key( $id );
 		$clients = $this->get_clients();
 		if ( ! isset( $clients[ $id ] ) ) {
-			return new WP_Error( 'not_found', 'Client not found.' );
+			return new WP_Error( 'not_found', __( 'Client not found.', 'open-mcp' ) );
 		}
-		$clients[ $id ]['token'] = 'omcp_cli_' . wp_generate_password( 36, false, false );
-		update_option( 'open_mcp_clients', $clients );
-		return $clients[ $id ];
+		$token                        = 'omcp_cli_' . wp_generate_password( 36, false, false );
+		$clients[ $id ]['token_hash'] = self::hash_token( $token );
+		$clients[ $id ]['token_hint'] = substr( $token, -4 );
+		update_option( 'open_mcp_clients', $clients, false );
+		$out = $clients[ $id ];
+		unset( $out['token_hash'] );
+		$out['token'] = $token;
+		return $out;
 	}
 
 	/**
@@ -901,7 +1288,7 @@ class Open_MCP_Core {
 		$clients = $this->get_clients();
 		if ( isset( $clients[ $id ] ) ) {
 			unset( $clients[ $id ] );
-			update_option( 'open_mcp_clients', $clients );
+			update_option( 'open_mcp_clients', $clients, false );
 		}
 	}
 
@@ -966,7 +1353,7 @@ class Open_MCP_Core {
 			'created_at' => isset( $existing['created_at'] ) ? (string) $existing['created_at'] : current_time( 'mysql' ),
 		);
 
-		update_option( 'open_mcp_models', $models );
+		update_option( 'open_mcp_models', $models, false );
 		$masked = $this->get_models( true );
 		return $masked[ $id ];
 	}
@@ -981,7 +1368,7 @@ class Open_MCP_Core {
 		$models = $this->get_models( false );
 		if ( isset( $models[ $id ] ) ) {
 			unset( $models[ $id ] );
-			update_option( 'open_mcp_models', $models );
+			update_option( 'open_mcp_models', $models, false );
 		}
 	}
 
@@ -1012,7 +1399,12 @@ class Open_MCP_Core {
 			$payload                      = array(
 				'model'      => $m['model_id'],
 				'max_tokens' => 8,
-				'messages'   => array( array( 'role' => 'user', 'content' => 'ping' ) ),
+				'messages'   => array(
+					array(
+						'role'    => 'user',
+						'content' => 'ping',
+					),
+				),
 			);
 		} else {
 			if ( ! empty( $m['api_key'] ) ) {
@@ -1021,7 +1413,12 @@ class Open_MCP_Core {
 			$payload = array(
 				'model'      => $m['model_id'],
 				'max_tokens' => 8,
-				'messages'   => array( array( 'role' => 'user', 'content' => 'ping' ) ),
+				'messages'   => array(
+					array(
+						'role'    => 'user',
+						'content' => 'ping',
+					),
+				),
 			);
 		}
 
@@ -1033,17 +1430,26 @@ class Open_MCP_Core {
 				'body'    => wp_json_encode( $payload ),
 			)
 		);
-		$ms = (int) round( ( microtime( true ) - $start ) * 1000 );
+		$ms  = (int) round( ( microtime( true ) - $start ) * 1000 );
 
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
 		$code = (int) wp_remote_retrieve_response_code( $res );
 		if ( $code >= 200 && $code < 300 ) {
-			return array( 'ok' => true, 'http_code' => $code, 'duration_ms' => $ms );
+			return array(
+				'ok'          => true,
+				'http_code'   => $code,
+				'duration_ms' => $ms,
+			);
 		}
 		$body = substr( (string) wp_remote_retrieve_body( $res ), 0, 220 );
-		return array( 'ok' => false, 'http_code' => $code, 'duration_ms' => $ms, 'error' => 'HTTP ' . $code . ': ' . $body );
+		return array(
+			'ok'          => false,
+			'http_code'   => $code,
+			'duration_ms' => $ms,
+			'error'       => 'HTTP ' . $code . ': ' . $body,
+		);
 	}
 
 	/**
@@ -1107,7 +1513,17 @@ class Open_MCP_Core {
 			'last_seen'     => $now,
 		);
 
-		update_option( 'open_mcp_connections', $conns );
+		if ( count( $conns ) > self::MAX_CONNECTIONS ) {
+			uasort(
+				$conns,
+				function ( $x, $y ) {
+					return strcmp( (string) ( $y['last_seen'] ?? '' ), (string) ( $x['last_seen'] ?? '' ) );
+				}
+			);
+			$conns = array_slice( $conns, 0, self::MAX_CONNECTIONS, true );
+		}
+
+		update_option( 'open_mcp_connections', $conns, false );
 	}
 
 	/**
@@ -1152,7 +1568,7 @@ class Open_MCP_Core {
 				$seen_oauth_clients[ $cid ] = true;
 				$key                        = 'oauth_' . sanitize_key( $cid );
 				if ( ! isset( $conns[ $key ] ) ) {
-					$cname = ( is_array( $oauth_clients ) && ! empty( $oauth_clients[ $cid ]['client_name'] ) )
+					$cname         = ( is_array( $oauth_clients ) && ! empty( $oauth_clients[ $cid ]['client_name'] ) )
 						? $oauth_clients[ $cid ]['client_name']
 						: 'OAuth 2.1 App (' . substr( $cid, 0, 14 ) . ')';
 					$conns[ $key ] = array(
@@ -1203,20 +1619,20 @@ class Open_MCP_Core {
 						unset( $tokens[ $h ] );
 					}
 				}
-				update_option( 'open_mcp_oauth_tokens', $tokens );
+				update_option( 'open_mcp_oauth_tokens', $tokens, false );
 			}
 		} elseif ( strpos( $key, 'client_' ) === 0 ) {
 			$cid     = $item && ! empty( $item['ref_id'] ) ? (string) $item['ref_id'] : substr( $key, 7 );
 			$clients = $this->get_clients();
 			if ( isset( $clients[ $cid ] ) ) {
 				$clients[ $cid ]['enabled'] = false;
-				update_option( 'open_mcp_clients', $clients );
+				update_option( 'open_mcp_clients', $clients, false );
 			}
 		}
 
 		if ( isset( $conns[ $key ] ) ) {
 			unset( $conns[ $key ] );
-			update_option( 'open_mcp_connections', $conns );
+			update_option( 'open_mcp_connections', $conns, false );
 		}
 
 		return array(
@@ -1258,7 +1674,7 @@ class Open_MCP_Core {
 			}
 		}
 
-		update_option( 'open_mcp_connections', $conns );
+		update_option( 'open_mcp_connections', $conns, false );
 		return array(
 			'ok'          => true,
 			'connections' => $this->get_active_connections(),

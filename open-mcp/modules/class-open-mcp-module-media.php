@@ -37,8 +37,14 @@ class Open_MCP_Module_Media {
 					'properties' => array(
 						'mime_type' => array( 'type' => 'string' ),
 						'search'    => array( 'type' => 'string' ),
-						'limit'     => array( 'type' => 'integer', 'default' => 25 ),
-						'paged'     => array( 'type' => 'integer', 'default' => 1 ),
+						'limit'     => array(
+							'type'    => 'integer',
+							'default' => 25,
+						),
+						'paged'     => array(
+							'type'    => 'integer',
+							'default' => 1,
+						),
 					),
 				),
 				'callback'    => array( $this, 'media_list' ),
@@ -91,7 +97,10 @@ class Open_MCP_Module_Media {
 					'required'   => array( 'url' ),
 					'properties' => array(
 						'url'      => array( 'type' => 'string' ),
-						'post_id'  => array( 'type' => 'integer', 'default' => 0 ),
+						'post_id'  => array(
+							'type'    => 'integer',
+							'default' => 0,
+						),
 						'title'    => array( 'type' => 'string' ),
 						'alt_text' => array( 'type' => 'string' ),
 					),
@@ -143,7 +152,10 @@ class Open_MCP_Module_Media {
 				'name'        => 'media_get_sizes',
 				'description' => 'List all registered WordPress image sizes and dimensions.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'get_sizes' ),
 			),
 			array(
@@ -152,7 +164,12 @@ class Open_MCP_Module_Media {
 				'read_only'   => true,
 				'inputSchema' => array(
 					'type'       => 'object',
-					'properties' => array( 'limit' => array( 'type' => 'integer', 'default' => 30 ) ),
+					'properties' => array(
+						'limit' => array(
+							'type'    => 'integer',
+							'default' => 30,
+						),
+					),
 				),
 				'callback'    => array( $this, 'search_unattached' ),
 			),
@@ -174,7 +191,10 @@ class Open_MCP_Module_Media {
 				'name'        => 'media_stats',
 				'description' => 'Get Media Library summary counts by MIME type and missing alt text count.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'media_stats' ),
 			),
 		);
@@ -241,11 +261,17 @@ class Open_MCP_Module_Media {
 		if ( isset( $args['description'] ) ) {
 			$update['post_content'] = wp_kses_post( $args['description'] );
 		}
-		wp_update_post( $update );
-		if ( isset( $args['alt_text'] ) ) {
-			update_post_meta( $id, '_wp_attachment_image_alt', sanitize_text_field( $args['alt_text'] ) );
+		$res = wp_update_post( wp_slash( $update ), true );
+		if ( is_wp_error( $res ) ) {
+			return $res;
 		}
-		return array( 'updated' => true, 'attachment_id' => $id );
+		if ( isset( $args['alt_text'] ) ) {
+			update_post_meta( $id, '_wp_attachment_image_alt', wp_slash( sanitize_text_field( $args['alt_text'] ) ) );
+		}
+		return array(
+			'updated'       => true,
+			'attachment_id' => $id,
+		);
 	}
 
 	public function media_delete( $args ) {
@@ -269,16 +295,19 @@ class Open_MCP_Module_Media {
 			return $id;
 		}
 		if ( ! empty( $args['alt_text'] ) ) {
-			update_post_meta( $id, '_wp_attachment_image_alt', sanitize_text_field( $args['alt_text'] ) );
+			update_post_meta( $id, '_wp_attachment_image_alt', wp_slash( sanitize_text_field( $args['alt_text'] ) ) );
 		}
-		return array( 'attachment_id' => $id, 'url' => wp_get_attachment_url( $id ) );
+		return array(
+			'attachment_id' => $id,
+			'url'           => wp_get_attachment_url( $id ),
+		);
 	}
 
 	public function media_upload_base64( $args ) {
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		require_once ABSPATH . 'wp-admin/includes/image.php';
 
-		$decoded = base64_decode( (string) $args['base64_data'], true );
+		$decoded = base64_decode( (string) $args['base64_data'], true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Decoding an uploaded file sent by the MCP client.
 		if ( false === $decoded ) {
 			return new WP_Error( 'invalid_base64', 'Invalid base64 data.' );
 		}
@@ -296,12 +325,15 @@ class Open_MCP_Module_Media {
 			),
 			$upload['file']
 		);
-		$meta = wp_generate_attachment_metadata( $attach, $upload['file'] );
+		$meta     = wp_generate_attachment_metadata( $attach, $upload['file'] );
 		wp_update_attachment_metadata( $attach, $meta );
 		if ( ! empty( $args['alt_text'] ) ) {
-			update_post_meta( $attach, '_wp_attachment_image_alt', sanitize_text_field( $args['alt_text'] ) );
+			update_post_meta( $attach, '_wp_attachment_image_alt', wp_slash( sanitize_text_field( $args['alt_text'] ) ) );
 		}
-		return array( 'attachment_id' => $attach, 'url' => $upload['url'] );
+		return array(
+			'attachment_id' => $attach,
+			'url'           => $upload['url'],
+		);
 	}
 
 	public function set_featured_image( $args ) {
@@ -340,8 +372,11 @@ class Open_MCP_Module_Media {
 	}
 
 	public function update_alt_text( $args ) {
-		update_post_meta( absint( $args['attachment_id'] ), '_wp_attachment_image_alt', sanitize_text_field( (string) $args['alt_text'] ) );
-		return array( 'updated' => true, 'attachment_id' => absint( $args['attachment_id'] ) );
+		update_post_meta( absint( $args['attachment_id'] ), '_wp_attachment_image_alt', wp_slash( sanitize_text_field( (string) $args['alt_text'] ) ) );
+		return array(
+			'updated'       => true,
+			'attachment_id' => absint( $args['attachment_id'] ),
+		);
 	}
 
 	public function media_stats() {

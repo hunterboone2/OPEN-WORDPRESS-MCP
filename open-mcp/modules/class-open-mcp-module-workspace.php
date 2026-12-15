@@ -32,7 +32,10 @@ class Open_MCP_Module_Workspace {
 				'name'        => 'workspace_list',
 				'description' => 'List all saved Workspaces.',
 				'read_only'   => true,
-				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => new stdClass(),
+				),
 				'callback'    => array( $this, 'workspace_list' ),
 			),
 			array(
@@ -44,7 +47,10 @@ class Open_MCP_Module_Workspace {
 					'required'   => array( 'name' ),
 					'properties' => array(
 						'name'        => array( 'type' => 'string' ),
-						'description' => array( 'type' => 'string', 'default' => '' ),
+						'description' => array(
+							'type'    => 'string',
+							'default' => '',
+						),
 					),
 				),
 				'callback'    => array( $this, 'workspace_create' ),
@@ -120,9 +126,18 @@ class Open_MCP_Module_Workspace {
 				'inputSchema' => array(
 					'type'       => 'object',
 					'properties' => array(
-						'workspace_id' => array( 'type' => 'integer', 'default' => 0 ),
-						'label'        => array( 'type' => 'string', 'default' => 'Snapshot' ),
-						'post_ids'     => array( 'type' => 'array', 'items' => array( 'type' => 'integer' ) ),
+						'workspace_id' => array(
+							'type'    => 'integer',
+							'default' => 0,
+						),
+						'label'        => array(
+							'type'    => 'string',
+							'default' => 'Snapshot',
+						),
+						'post_ids'     => array(
+							'type'  => 'array',
+							'items' => array( 'type' => 'integer' ),
+						),
 					),
 				),
 				'callback'    => array( $this, 'create_snapshot' ),
@@ -181,10 +196,12 @@ class Open_MCP_Module_Workspace {
 	public function workspace_list() {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_workspaces';
-		$rows  = $wpdb->get_results( "SELECT * FROM {$table} ORDER BY id DESC", ARRAY_A );
+		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i ORDER BY id DESC', $table ), ARRAY_A );
 		foreach ( $rows as &$r ) {
-			$r['items'] = json_decode( (string) $r['items'], true ) ?: array();
-			$r['notes'] = json_decode( (string) $r['notes'], true ) ?: array();
+			$r['items'] = json_decode( (string) $r['items'], true );
+			$r['items'] = is_array( $r['items'] ) ? $r['items'] : array();
+			$r['notes'] = json_decode( (string) $r['notes'], true );
+			$r['notes'] = is_array( $r['notes'] ) ? $r['notes'] : array();
 		}
 		return $rows;
 	}
@@ -209,18 +226,24 @@ class Open_MCP_Module_Workspace {
 				'updated_at'  => current_time( 'mysql' ),
 			)
 		);
-		return array( 'id' => (int) $wpdb->insert_id, 'name' => $name, 'slug' => $slug );
+		return array(
+			'id'   => (int) $wpdb->insert_id,
+			'name' => $name,
+			'slug' => $slug,
+		);
 	}
 
 	public function workspace_get( $args ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_workspaces';
-		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", absint( $args['workspace_id'] ) ), ARRAY_A );
+		$row   = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $table, absint( $args['workspace_id'] ) ), ARRAY_A );
 		if ( ! $row ) {
 			return new WP_Error( 'not_found', 'Workspace not found.' );
 		}
-		$row['items'] = json_decode( (string) $row['items'], true ) ?: array();
-		$row['notes'] = json_decode( (string) $row['notes'], true ) ?: array();
+		$row['items']     = json_decode( (string) $row['items'], true );
+			$row['items'] = is_array( $row['items'] ) ? $row['items'] : array();
+		$row['notes']     = json_decode( (string) $row['notes'], true );
+			$row['notes'] = is_array( $row['notes'] ) ? $row['notes'] : array();
 		return $row;
 	}
 
@@ -242,8 +265,18 @@ class Open_MCP_Module_Workspace {
 			$ws['items'][] = $post_id;
 		}
 		$table = $wpdb->prefix . 'open_mcp_workspaces';
-		$wpdb->update( $table, array( 'items' => wp_json_encode( $ws['items'] ), 'updated_at' => current_time( 'mysql' ) ), array( 'id' => (int) $ws['id'] ) );
-		return array( 'workspace_id' => (int) $ws['id'], 'items' => $ws['items'] );
+		$wpdb->update(
+			$table,
+			array(
+				'items'      => wp_json_encode( $ws['items'] ),
+				'updated_at' => current_time( 'mysql' ),
+			),
+			array( 'id' => (int) $ws['id'] )
+		);
+		return array(
+			'workspace_id' => (int) $ws['id'],
+			'items'        => $ws['items'],
+		);
 	}
 
 	public function workspace_remove_item( $args ) {
@@ -255,8 +288,18 @@ class Open_MCP_Module_Workspace {
 		$post_id     = absint( $args['post_id'] );
 		$ws['items'] = array_values( array_diff( $ws['items'], array( $post_id ) ) );
 		$table       = $wpdb->prefix . 'open_mcp_workspaces';
-		$wpdb->update( $table, array( 'items' => wp_json_encode( $ws['items'] ), 'updated_at' => current_time( 'mysql' ) ), array( 'id' => (int) $ws['id'] ) );
-		return array( 'workspace_id' => (int) $ws['id'], 'items' => $ws['items'] );
+		$wpdb->update(
+			$table,
+			array(
+				'items'      => wp_json_encode( $ws['items'] ),
+				'updated_at' => current_time( 'mysql' ),
+			),
+			array( 'id' => (int) $ws['id'] )
+		);
+		return array(
+			'workspace_id' => (int) $ws['id'],
+			'items'        => $ws['items'],
+		);
 	}
 
 	public function workspace_add_note( $args ) {
@@ -269,9 +312,19 @@ class Open_MCP_Module_Workspace {
 			'text'       => sanitize_textarea_field( (string) $args['note'] ),
 			'created_at' => current_time( 'mysql' ),
 		);
-		$table = $wpdb->prefix . 'open_mcp_workspaces';
-		$wpdb->update( $table, array( 'notes' => wp_json_encode( $ws['notes'] ), 'updated_at' => current_time( 'mysql' ) ), array( 'id' => (int) $ws['id'] ) );
-		return array( 'workspace_id' => (int) $ws['id'], 'notes_count' => count( $ws['notes'] ) );
+		$table         = $wpdb->prefix . 'open_mcp_workspaces';
+		$wpdb->update(
+			$table,
+			array(
+				'notes'      => wp_json_encode( $ws['notes'] ),
+				'updated_at' => current_time( 'mysql' ),
+			),
+			array( 'id' => (int) $ws['id'] )
+		);
+		return array(
+			'workspace_id' => (int) $ws['id'],
+			'notes_count'  => count( $ws['notes'] ),
+		);
 	}
 
 	public function create_snapshot( $args ) {
@@ -289,7 +342,14 @@ class Open_MCP_Module_Workspace {
 
 		// If still empty, snapshot the 10 most recently modified posts/pages.
 		if ( empty( $post_ids ) ) {
-			$recent   = get_posts( array( 'post_type' => array( 'post', 'page' ), 'post_status' => 'any', 'posts_per_page' => 10, 'fields' => 'ids' ) );
+			$recent   = get_posts(
+				array(
+					'post_type'      => array( 'post', 'page' ),
+					'post_status'    => 'any',
+					'posts_per_page' => 10,
+					'fields'         => 'ids',
+				)
+			);
 			$post_ids = array_map( 'absint', $recent );
 		}
 
@@ -298,10 +358,10 @@ class Open_MCP_Module_Workspace {
 			$p = get_post( $pid );
 			if ( $p ) {
 				$captured[ $pid ] = array(
-					'ID'           => $p->ID,
-					'post_title'   => $p->post_title,
-					'post_content' => $p->post_content,
-					'post_excerpt' => $p->post_excerpt,
+					'ID'                      => $p->ID,
+					'post_title'              => $p->post_title,
+					'post_content'            => $p->post_content,
+					'post_excerpt'            => $p->post_excerpt,
 					'post_status'             => $p->post_status,
 					'elementor_data'          => get_post_meta( $p->ID, '_elementor_data', true ),
 					'elementor_edit_mode'     => get_post_meta( $p->ID, '_elementor_edit_mode', true ),
@@ -339,15 +399,15 @@ class Open_MCP_Module_Workspace {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_snapshots';
 		if ( ! empty( $args['workspace_id'] ) ) {
-			return $wpdb->get_results( $wpdb->prepare( "SELECT id, workspace_id, label, created_at FROM {$table} WHERE workspace_id = %d ORDER BY id DESC LIMIT 50", absint( $args['workspace_id'] ) ), ARRAY_A );
+			return $wpdb->get_results( $wpdb->prepare( 'SELECT id, workspace_id, label, created_at FROM %i WHERE workspace_id = %d ORDER BY id DESC LIMIT 50', $table, absint( $args['workspace_id'] ) ), ARRAY_A );
 		}
-		return $wpdb->get_results( "SELECT id, workspace_id, label, created_at FROM {$table} ORDER BY id DESC LIMIT 50", ARRAY_A );
+		return $wpdb->get_results( $wpdb->prepare( 'SELECT id, workspace_id, label, created_at FROM %i ORDER BY id DESC LIMIT 50', $table ), ARRAY_A );
 	}
 
 	public function diff_snapshot( $args ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_snapshots';
-		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", absint( $args['snapshot_id'] ) ), ARRAY_A );
+		$row   = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $table, absint( $args['snapshot_id'] ) ), ARRAY_A );
 		if ( ! $row ) {
 			return new WP_Error( 'not_found', 'Snapshot not found.' );
 		}
@@ -357,7 +417,10 @@ class Open_MCP_Module_Workspace {
 			foreach ( $payload['posts'] as $pid => $saved ) {
 				$live = get_post( (int) $pid );
 				if ( ! $live ) {
-					$changes[] = array( 'post_id' => (int) $pid, 'status' => 'deleted_in_live' );
+					$changes[] = array(
+						'post_id' => (int) $pid,
+						'status'  => 'deleted_in_live',
+					);
 					continue;
 				}
 				$diff_fields = array();
@@ -371,11 +434,15 @@ class Open_MCP_Module_Workspace {
 					$diff_fields[] = 'status';
 				}
 				if ( ! empty( $diff_fields ) ) {
-					$changes[] = array( 'post_id' => (int) $pid, 'title' => $live->post_title, 'changed_fields' => $diff_fields );
+					$changes[] = array(
+						'post_id'        => (int) $pid,
+						'title'          => $live->post_title,
+						'changed_fields' => $diff_fields,
+					);
 				}
 			}
 		}
-		$css_changed = ( isset( $payload['custom_css'] ) && $payload['custom_css'] !== wp_get_custom_css() );
+		$css_changed = ( isset( $payload['custom_css'] ) && wp_get_custom_css() !== $payload['custom_css'] );
 		return array(
 			'snapshot_id' => (int) $row['id'],
 			'label'       => $row['label'],
@@ -387,7 +454,7 @@ class Open_MCP_Module_Workspace {
 	public function restore_snapshot( $args ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'open_mcp_snapshots';
-		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", absint( $args['snapshot_id'] ) ), ARRAY_A );
+		$row   = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE id = %d', $table, absint( $args['snapshot_id'] ) ), ARRAY_A );
 		if ( ! $row ) {
 			return new WP_Error( 'not_found', 'Snapshot not found.' );
 		}
@@ -396,12 +463,14 @@ class Open_MCP_Module_Workspace {
 		if ( ! empty( $payload['posts'] ) ) {
 			foreach ( $payload['posts'] as $pid => $saved ) {
 				$res = wp_update_post(
-					array(
-						'ID'           => (int) $pid,
-						'post_title'   => $saved['post_title'],
-						'post_content' => $saved['post_content'],
-						'post_excerpt' => $saved['post_excerpt'],
-						'post_status'  => $saved['post_status'],
+					wp_slash(
+						array(
+							'ID'           => (int) $pid,
+							'post_title'   => $saved['post_title'],
+							'post_content' => $saved['post_content'],
+							'post_excerpt' => $saved['post_excerpt'],
+							'post_status'  => $saved['post_status'],
+						)
 					),
 					true
 				);
@@ -414,7 +483,7 @@ class Open_MCP_Module_Workspace {
 						update_post_meta( (int) $pid, '_elementor_edit_mode', (string) $saved['elementor_edit_mode'] );
 					}
 					if ( isset( $saved['elementor_page_settings'] ) && is_array( $saved['elementor_page_settings'] ) ) {
-						update_post_meta( (int) $pid, '_elementor_page_settings', $saved['elementor_page_settings'] );
+						update_post_meta( (int) $pid, '_elementor_page_settings', wp_slash( $saved['elementor_page_settings'] ) );
 					}
 					if ( ! empty( $saved['wp_page_template'] ) ) {
 						update_post_meta( (int) $pid, '_wp_page_template', (string) $saved['wp_page_template'] );
@@ -426,7 +495,11 @@ class Open_MCP_Module_Workspace {
 		if ( isset( $payload['custom_css'] ) ) {
 			wp_update_custom_css_post( (string) $payload['custom_css'] );
 		}
-		return array( 'restored' => true, 'snapshot_id' => (int) $row['id'], 'restored_posts' => $restored );
+		return array(
+			'restored'       => true,
+			'snapshot_id'    => (int) $row['id'],
+			'restored_posts' => $restored,
+		);
 	}
 
 	public function export_json( $args ) {

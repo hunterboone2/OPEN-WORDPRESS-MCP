@@ -11,8 +11,22 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Open_MCP_Server {
 
-	/** @var Open_MCP_Core */
+	/**
+	 * Core engine.
+	 *
+	 * @var Open_MCP_Core
+	 */
 	private $core;
+
+	/**
+	 * MCP protocol revisions this server understands, newest last.
+	 */
+	const PROTOCOL_VERSIONS = array( '2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25' );
+
+	/**
+	 * Maximum JSON-RPC batch size.
+	 */
+	const MAX_BATCH = 25;
 
 	/**
 	 * Constructor.
@@ -36,7 +50,7 @@ class Open_MCP_Server {
 				array(
 					'methods'             => 'POST',
 					'callback'            => array( $this, 'handle_rpc' ),
-					'permission_callback' => array( $this->core, 'authenticate_request' ),
+					'permission_callback' => array( $this, 'check_rpc_permission' ),
 				),
 				array(
 					'methods'             => 'GET',
@@ -53,7 +67,64 @@ class Open_MCP_Server {
 	}
 
 	/**
-	 * Add CORS headers for MCP requests so web clients (Gemini, browser testers) connect cleanly.
+	 * Parse the configured CORS allowlist into normalized origins (scheme://host[:port]).
+	 *
+	 * @return array{wildcard:bool,origins:string[]}
+	 */
+	private function allowed_origins() {
+		$settings = $this->core->get_settings();
+		$raw      = isset( $settings['cors_origins'] ) ? trim( (string) $settings['cors_origins'] ) : '';
+		if ( '*' === $raw ) {
+			return array(
+				'wildcard' => true,
+				'origins'  => array(),
+			);
+		}
+		$origins = array();
+		foreach ( preg_split( '/[\s,]+/', $raw, -1, PREG_SPLIT_NO_EMPTY ) as $item ) {
+			$norm = self::normalize_origin( $item );
+			if ( '' !== $norm ) {
+				$origins[] = $norm;
+			}
+		}
+		$origins[] = self::normalize_origin( home_url() );
+		$origins[] = self::normalize_origin( admin_url() );
+		return array(
+			'wildcard' => false,
+			'origins'  => array_values( array_unique( array_filter( $origins ) ) ),
+		);
+	}
+
+	/**
+	 * Normalize a URL to an origin string.
+	 *
+	 * @param string $url URL or origin.
+	 * @return string
+	 */
+	public static function normalize_origin( $url ) {
+		$p = wp_parse_url( trim( (string) $url ) );
+		if ( ! is_array( $p ) || empty( $p['scheme'] ) || empty( $p['host'] ) || ! in_array( strtolower( $p['scheme'] ), array( 'http', 'https' ), true ) ) {
+			return '';
+		}
+		return strtolower( $p['scheme'] ) . '://' . strtolower( $p['host'] ) . ( isset( $p['port'] ) ? ':' . (int) $p['port'] : '' );
+	}
+
+	/**
+	 * Whether a request Origin is allowed.
+	 *
+	 * @param string $origin Origin header value.
+	 * @return bool
+	 */
+	private function origin_allowed( $origin ) {
+		$cfg = $this->allowed_origins();
+		if ( $cfg['wildcard'] ) {
+			return true;
+		}
+		return in_array( self::normalize_origin( $origin ), $cfg['origins'], true );
+	}
+
+	/**
+	 * Add CORS headers to Open MCP routes. Only allow-listed origins are reflected; '*' must be chosen explicitly.
 	 *
 	 * @param bool             $served  Whether request has been served.
 	 * @param WP_HTTP_Response $result  Response object.
@@ -61,17 +132,42 @@ class Open_MCP_Server {
 	 * @param WP_REST_Server   $server  Server object.
 	 * @return bool
 	 */
-	public function maybe_add_cors_headers( $served, $result, $request, $server ) {
+	public function maybe_add_cors_headers( $served, $result, $request, $server ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed -- Filter signature.
 		$route = $request->get_route();
-		if ( strpos( $route, '/' . OPEN_MCP_NAMESPACE . '/' ) === 0 ) {
-			$settings = $this->core->get_settings();
-			$origins  = ! empty( $settings['cors_origins'] ) ? $settings['cors_origins'] : '*';
-			header( 'Access-Control-Allow-Origin: ' . $origins );
-			header( 'Access-Control-Allow-Methods: GET, POST, OPTIONS' );
-			header( 'Access-Control-Allow-Headers: Authorization, Content-Type, X-Open-MCP-Token, X-WP-Nonce, Mcp-Session-Id' );
-			header( 'Access-Control-Expose-Headers: Mcp-Session-Id' );
+		if ( strpos( $route, '/' . OPEN_MCP_NAMESPACE . '/' ) !== 0 || strpos( $route, '/' . OPEN_MCP_NAMESPACE . '/admin/' ) === 0 ) {
+			return $served;
 		}
+		$origin = $request->get_header( 'origin' );
+		header( 'Vary: Origin', false );
+		if ( ! is_string( $origin ) || '' === $origin ) {
+			return $served;
+		}
+		$cfg = $this->allowed_origins();
+		if ( $cfg['wildcard'] ) {
+			header( 'Access-Control-Allow-Origin: *' );
+		} elseif ( $this->origin_allowed( $origin ) ) {
+			header( 'Access-Control-Allow-Origin: ' . self::normalize_origin( $origin ) );
+		} else {
+			return $served;
+		}
+		header( 'Access-Control-Allow-Methods: GET, POST, OPTIONS' );
+		header( 'Access-Control-Allow-Headers: Authorization, Content-Type, X-Open-MCP-Token, X-WP-Nonce, Mcp-Session-Id, MCP-Protocol-Version' );
+		header( 'Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate' );
 		return $served;
+	}
+
+	/**
+	 * Permission callback for the RPC endpoint: Origin validation (DNS-rebinding protection) + authentication.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return true|WP_Error
+	 */
+	public function check_rpc_permission( WP_REST_Request $request ) {
+		$origin = $request->get_header( 'origin' );
+		if ( is_string( $origin ) && '' !== $origin && 'null' !== $origin && ! $this->origin_allowed( $origin ) ) {
+			return new WP_Error( 'open_mcp_origin_forbidden', __( 'This Origin is not allowed to call Open MCP. Add it under Open MCP → Dashboard → Allowed CORS origins.', 'open-mcp' ), array( 'status' => 403 ) );
+		}
+		return $this->core->authenticate_request( $request );
 	}
 
 	/**
@@ -88,16 +184,23 @@ class Open_MCP_Server {
 	 *
 	 * @return WP_REST_Response
 	 */
-	public function handle_discovery() {
+	public function handle_discovery( WP_REST_Request $request ) {
+		// Streamable HTTP: this server does not offer a server-initiated SSE stream.
+		$accept = (string) $request->get_header( 'accept' );
+		if ( false !== stripos( $accept, 'text/event-stream' ) ) {
+			$res = new WP_REST_Response( null, 405 );
+			$res->header( 'Allow', 'POST, OPTIONS' );
+			return $res;
+		}
 		return new WP_REST_Response(
 			array(
-				'name'            => 'Open MCP',
-				'version'         => OPEN_MCP_VERSION,
-				'protocol'        => 'MCP JSON-RPC 2.0 (Streamable HTTP)',
-				'endpoint'        => rest_url( OPEN_MCP_NAMESPACE . '/rpc' ),
-				'status'          => 'ready',
-				'active_tools'    => count( $this->core->get_tools( false ) ),
-				'active_modules'  => count(
+				'name'           => 'Open MCP',
+				'version'        => OPEN_MCP_VERSION,
+				'protocol'       => 'MCP JSON-RPC 2.0 (Streamable HTTP)',
+				'endpoint'       => rest_url( OPEN_MCP_NAMESPACE . '/rpc' ),
+				'status'         => 'ready',
+				'active_tools'   => count( $this->core->get_tools( false ) ),
+				'active_modules' => count(
 					array_filter(
 						$this->core->get_modules(),
 						function ( $m ) {
@@ -117,17 +220,28 @@ class Open_MCP_Server {
 	 * @return WP_REST_Response
 	 */
 	public function handle_rpc( WP_REST_Request $request ) {
+		$this->core->set_context( 'mcp' );
 		$raw  = $request->get_body();
 		$body = json_decode( $raw, true );
 
 		if ( ! is_array( $body ) ) {
 			return $this->rpc_error( null, -32700, 'Parse error: Invalid JSON payload.' );
 		}
+		if ( array() === $body ) {
+			return $this->rpc_error( null, -32600, 'Invalid Request: empty request.' );
+		}
 
 		// Handle JSON-RPC batch requests.
 		if ( array_keys( $body ) === range( 0, count( $body ) - 1 ) ) {
+			if ( count( $body ) > self::MAX_BATCH ) {
+				return $this->rpc_error( null, -32600, sprintf( 'Invalid Request: batch exceeds %d calls.', self::MAX_BATCH ) );
+			}
 			$responses = array();
 			foreach ( $body as $single ) {
+				if ( ! is_array( $single ) ) {
+					$responses[] = $this->format_error( null, -32600, 'Invalid Request: batch items must be objects.' );
+					continue;
+				}
 				$res = $this->dispatch_single( $single );
 				if ( null !== $res ) {
 					$responses[] = $res;
@@ -151,6 +265,9 @@ class Open_MCP_Server {
 	 * @return array|null
 	 */
 	public function dispatch_single( $payload ) {
+		if ( ! is_array( $payload ) ) {
+			return $this->format_error( null, -32600, 'Invalid Request.' );
+		}
 		$id     = array_key_exists( 'id', $payload ) ? $payload['id'] : null;
 		$method = isset( $payload['method'] ) ? (string) $payload['method'] : '';
 		$params = isset( $payload['params'] ) && is_array( $payload['params'] ) ? $payload['params'] : array();
@@ -172,17 +289,20 @@ class Open_MCP_Server {
 						isset( $params['clientInfo']['version'] ) ? (string) $params['clientInfo']['version'] : ''
 					);
 				}
-				$client_version = isset( $params['protocolVersion'] ) ? (string) $params['protocolVersion'] : '2025-03-26';
-				$supported      = array( '2024-11-05', '2025-03-26' );
-				$protocol       = in_array( $client_version, $supported, true ) ? $client_version : '2025-03-26';
+				$client_version = isset( $params['protocolVersion'] ) ? (string) $params['protocolVersion'] : '';
+				$latest         = self::PROTOCOL_VERSIONS[ count( self::PROTOCOL_VERSIONS ) - 1 ];
+				$protocol       = in_array( $client_version, self::PROTOCOL_VERSIONS, true ) ? $client_version : $latest;
 
 				return $this->format_result(
 					$id,
 					array(
 						'protocolVersion' => $protocol,
 						'capabilities'    => array(
-							'tools'     => array( 'listChanged' => true ),
-							'resources' => array( 'subscribe' => false, 'listChanged' => false ),
+							'tools'     => array( 'listChanged' => false ),
+							'resources' => array(
+								'subscribe'   => false,
+								'listChanged' => false,
+							),
 							'prompts'   => array( 'listChanged' => false ),
 						),
 						'serverInfo'      => array(
@@ -202,12 +322,17 @@ class Open_MCP_Server {
 					if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) && empty( $schema['properties'] ) ) {
 						$schema['properties'] = new stdClass();
 					}
+					$title   = ucwords( str_replace( '_', ' ', $tool['name'] ) );
 					$tools[] = array(
 						'name'        => $tool['name'],
+						'title'       => $title,
 						'description' => $tool['description'],
 						'inputSchema' => $schema,
 						'annotations' => array(
-							'readOnlyHint' => ! empty( $tool['read_only'] ),
+							'title'           => $title,
+							'readOnlyHint'    => ! empty( $tool['read_only'] ),
+							'destructiveHint' => empty( $tool['read_only'] ) && ! empty( $tool['destructive'] ),
+							'openWorldHint'   => false,
 						),
 					);
 				}
@@ -222,6 +347,10 @@ class Open_MCP_Server {
 				}
 
 				$output = $this->core->execute_tool( $tool_name, $tool_args );
+
+				if ( is_wp_error( $output ) && in_array( $output->get_error_code(), array( 'open_mcp_tool_not_found', 'open_mcp_invalid_params' ), true ) ) {
+					return $this->format_error( $id, -32602, $output->get_error_message() );
+				}
 
 				if ( is_wp_error( $output ) ) {
 					return $this->format_result(
