@@ -457,10 +457,14 @@
 	align-items: center;
 	flex-wrap: wrap;
 }
-.omcp-limit-row .omcp-cli-limit {
+.omcp-limit-row .omcp-cli-limit,
+.omcp-limit-row .omcp-u-limit {
+	flex: 0 0 110px;
 	max-width: 110px;
 }
-.omcp-limit-row .omcp-cli-period {
+.omcp-limit-row .omcp-cli-period,
+.omcp-limit-row .omcp-u-period {
+	flex: 0 0 130px;
 	max-width: 130px;
 }
 .omcp-limit-label {

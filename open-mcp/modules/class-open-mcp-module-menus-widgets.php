@@ -293,8 +293,23 @@ class Open_MCP_Module_Menus_Widgets {
 		global $wp_registered_sidebars;
 		return array(
 			'sidebars' => is_array( $wp_registered_sidebars ) ? array_values( $wp_registered_sidebars ) : array(),
-			'active'   => wp_get_sidebars_widgets(),
+			'active'   => $this->sidebars_widgets(),
 		);
+	}
+
+	/**
+	 * Widget IDs per sidebar, read from the sidebars_widgets option
+	 * (wp_get_sidebars_widgets() is marked private in core).
+	 *
+	 * @return array
+	 */
+	private function sidebars_widgets() {
+		$sidebars = get_option( 'sidebars_widgets', array() );
+		if ( ! is_array( $sidebars ) ) {
+			return array();
+		}
+		unset( $sidebars['array_version'] );
+		return $sidebars;
 	}
 
 	public function list_widgets() {

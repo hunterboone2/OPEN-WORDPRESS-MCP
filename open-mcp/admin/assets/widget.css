@@ -119,3 +119,8 @@
 		grid-template-columns: repeat(2, 1fr);
 	}
 }
+
+.omcp-w-kind {
+	color: #8c8f94;
+	font-size: 11px;
+}

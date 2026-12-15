@@ -4,7 +4,7 @@ Tags: mcp, model-context-protocol, ai, oauth, elementor
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.5.5
+Stable tag: 2.5.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,7 +21,7 @@ Open MCP turns your WordPress site into a Model Context Protocol (MCP) server at
 * Web Editor approval queue: clients in Approval mode can only propose post and block edits; an administrator reviews a before/after diff and approves or rejects.
 * Undo history for post title, content, excerpt, and status changes made through MCP.
 * Workspaces and snapshots of posts, pages, Elementor layouts, and custom CSS, with one-click restore.
-* Usage limits: cap each client token at a number of tool calls per hour, day, or month, with a usage bar per client and a wp-admin Dashboard widget showing call volume, usage, pending approvals, and recent activity.
+* Usage limits: see how many tool calls each connection (the master token, each client token, each OAuth app) makes, and cap any of them at a number of calls per hour, day, or month. Usage bars appear under Models & Clients and in a wp-admin Dashboard widget that also shows pending approvals and recent activity.
 * Audit log of every tool call (arguments are redacted and truncated), with automatic retention.
 * Playground in wp-admin for running any tool or raw JSON-RPC request.
 
@@ -34,17 +34,47 @@ Open MCP turns your WordPress site into a Model Context Protocol (MCP) server at
 * "Advanced tools" (SQL SELECT, option writes, user meta writes, cron scheduling, plugin activation) are off until an administrator enables them. Even then, credential tables and core options such as `siteurl`, `active_plugins`, and user roles are blocked.
 * CORS is off by default. Add specific origins only if you use a browser-based MCP client.
 
+**Advanced tools and the SQL SELECT tool**
+
+Eight tools are "advanced": db_query_select, options_set, options_delete, users_set_meta, cron_schedule_single, cron_unschedule, plugins_activate, and plugins_deactivate. They are off by default. They only run after an administrator ticks **Advanced (dangerous) tools** on the Open MCP dashboard, and only for a WordPress account with the `manage_options` capability. Read-Only clients, Approval-mode clients, and OAuth tokens with only the `mcp:read` scope cannot use them even then.
+
+db_query_select runs one SQL query against your site's database and returns at most 500 rows. It is meant for reading plugin data that has no other tool:
+
+* The query must start with SELECT and be a single statement. Semicolons, SQL comments, `@` variables, and keywords that write, read files, lock, or stall (such as INSERT, UPDATE, DELETE, DROP, INTO OUTFILE, LOAD_FILE, SLEEP) are refused.
+* Tables that hold credentials or secrets are refused: users, usermeta, options, sitemeta, and signups (on every site of a network), Open MCP's own tables, and any table whose name contains api_keys, sessions, tokens, password, secret, credential, or license. Open MCP's tokens and WordPress password hashes live in these tables. The database's system schemas (information_schema, mysql, performance_schema, sys) are refused too.
+* On MySQL and MariaDB the query runs inside a READ ONLY transaction that is rolled back afterwards, so the database server itself refuses any write, even one made by a stored function. If the server cannot start a read-only transaction, the query is not run.
+* Every call, including refused ones, is recorded in the audit log while audit logging is on (the default).
+
 **What undo covers**
 
 Undo and the approval queue cover post and page title, content, excerpt, and status. Elementor, Slider Revolution, media, menus, settings, users, and plugin changes are applied directly and are not in the undo history. Take a workspace snapshot first if you want to roll those back (snapshots include Elementor layouts and custom CSS).
 
 == Installation ==
 
-1. Upload `open-mcp.zip` under **Plugins → Add New → Upload Plugin** and activate it.
+1. Install Open MCP from **Plugins → Add New** (search for "Open MCP"), or upload `open-mcp.zip` under **Plugins → Add New → Upload Plugin**, and activate it.
 2. Open **Open MCP** in the admin menu.
 3. Click **Rotate** next to Master Bearer Token and copy the token (it is shown only once), or create a per-client token under **Models & Clients**.
 4. Point your MCP client at the endpoint URL shown on the dashboard with the header `Authorization: Bearer <token>`.
 5. For OAuth clients, paste the endpoint URL into the client. Clients that support Dynamic Client Registration need nothing else. To use the static Client ID and Secret, first add the client's redirect URI under **OAuth allowed redirect URIs**.
+
+== External services ==
+
+Open MCP is a server: AI clients connect to your site, and the plugin does not contact any outside service on its own. It sends no usage data, telemetry, or update checks anywhere.
+
+The one exception is the **Test** button under **Models & Clients**. When an administrator saves a model entry and clicks Test, the plugin sends one small request ("ping", with the model ID and the API key you entered) to the endpoint URL saved in that entry, and shows whether it answered. Nothing is sent until you click Test, and nothing is sent to any service you have not configured. Model entries are only labels and test targets; the plugin does not send your site content to them.
+
+The endpoint presets in that form point to these services:
+
+* Google Gemini API (generativelanguage.googleapis.com): [Terms](https://ai.google.dev/gemini-api/terms), [Privacy Policy](https://policies.google.com/privacy)
+* OpenAI API (api.openai.com): [Terms of Use](https://openai.com/policies/terms-of-use/), [Privacy Policy](https://openai.com/policies/privacy-policy/)
+* Anthropic API (api.anthropic.com): [Commercial Terms](https://www.anthropic.com/legal/commercial-terms), [Privacy Policy](https://www.anthropic.com/legal/privacy)
+* OpenRouter (openrouter.ai): [Terms of Service](https://openrouter.ai/terms), [Privacy Policy](https://openrouter.ai/privacy)
+* LM Studio and Ollama presets point to software running on your own computer (localhost), not to an outside service.
+* Custom: any endpoint you enter; that provider's own terms apply.
+
+== Privacy ==
+
+Open MCP stores, in your own database: an audit log of tool calls (tool name, client, redacted and truncated arguments, and a result summary), a list of connected clients (name, user agent, last IP address, call count, first and last seen), per-connection call counters and usage limits, pending and past Web Editor edits, workspace snapshots, and OAuth client registrations. Audit log entries are deleted automatically after the log retention period (30 days by default), and call counters after 40 days. Deleting the plugin removes all of this data.
 
 == Frequently Asked Questions ==
 
@@ -76,6 +106,18 @@ Yes. Deleting the plugin from the Plugins screen drops the Open MCP tables and o
 4. Playground for running tools and JSON-RPC requests.
 
 == Changelog ==
+
+= 2.5.6 =
+WordPress.org Plugin Directory readiness.
+
+* Readme: new External services section describing the model Test button (the only outbound request) and linking each preset provider's terms and privacy policy, and a Privacy section listing what the plugin stores.
+* The widgets_list_sidebars tool no longer calls wp_get_sidebars_widgets(), which core marks as private; it reads the sidebars_widgets option instead. Output is unchanged.
+* db_query_select now runs inside a READ ONLY transaction on MySQL and MariaDB and is rolled back afterwards, so the database refuses writes made through stored functions, which the keyword checks could not see. The readme describes the advanced tools and their limits.
+* The Open MCP Dashboard widget now appears at the top of the wp-admin Dashboard instead of under the other widgets. A position you set by dragging it is kept. You can still hide it under Screen Options.
+* Removed the hidden languages/.gitkeep file and the Domain Path header. Translations come from translate.wordpress.org.
+* Usage and limits now cover every connection, not just client tokens: the master token and each OAuth app (such as Claude or Gemini) are listed with their own usage bar and can be given a limit. New Usage & Limits section at the top of Models & Clients; the Dashboard widget lists every connection, with a link to set a limit where there is none.
+* On upgrade, this month's usage is filled in once from the audit log, so the counters don't start at zero.
+* Plugin Check (2.2.0) reports no errors.
 
 = 2.5.5 =
 * New: per-client usage limits. Give a client token a maximum number of tool calls per hour, day, or month under Models & Clients. Calls over the limit are refused with a message saying when the limit resets, and are recorded in the audit log as blocked. 0 means no limit.
@@ -149,6 +191,9 @@ Improvements
 * Added revslider_set_slider_mode.
 
 == Upgrade Notice ==
+
+= 2.5.6 =
+Readme and packaging updates for the WordPress.org Plugin Directory, and a stricter read-only guard for the advanced SQL SELECT tool.
 
 = 2.5.5 =
 Adds per-client usage limits with a usage bar, and a wp-admin Dashboard widget. No action needed; existing clients stay unlimited.

@@ -517,10 +517,24 @@ class Open_MCP_Module_Settings_DB {
 		}
 
 		$wpdb->suppress_errors( true );
-		$rows = $wpdb->get_results( $sql, ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery -- Validated read-only SELECT from an administrator-enabled advanced tool.
+		// Second line of defence behind the keyword checks: on MySQL and MariaDB a READ ONLY transaction makes the
+		// server itself refuse any write (for example from a stored function called inside the SELECT).
+		$in_tx = false;
+		if ( ! defined( 'DB_ENGINE' ) || 'sqlite' !== DB_ENGINE ) {
+			$in_tx = false !== $wpdb->query( 'START TRANSACTION READ ONLY' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			if ( ! $in_tx ) {
+				$wpdb->suppress_errors( false );
+				return new WP_Error( 'read_only_unavailable', __( 'The database could not start a read-only transaction, so the query was not run.', 'open-mcp' ) );
+			}
+		}
+		$rows  = $wpdb->get_results( $sql, ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery -- Validated read-only SELECT from an administrator-enabled advanced tool.
+		$error = $wpdb->last_error;
+		if ( $in_tx ) {
+			$wpdb->query( 'ROLLBACK' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		}
 		$wpdb->suppress_errors( false );
-		if ( $wpdb->last_error ) {
-			return new WP_Error( 'sql_error', $wpdb->last_error );
+		if ( $error ) {
+			return new WP_Error( 'sql_error', $error );
 		}
 		return array(
 			'count' => count( (array) $rows ),
