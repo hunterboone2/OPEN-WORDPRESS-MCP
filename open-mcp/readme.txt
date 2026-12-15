@@ -34,6 +34,17 @@ Open MCP turns your WordPress site into a Model Context Protocol (MCP) server at
 * "Advanced tools" (SQL SELECT, option writes, user meta writes, cron scheduling, plugin activation) are off until an administrator enables them. Even then, credential tables and core options such as `siteurl`, `active_plugins`, and user roles are blocked.
 * CORS is off by default. Add specific origins only if you use a browser-based MCP client.
 
+**Advanced tools and the SQL SELECT tool**
+
+Eight tools are "advanced": db_query_select, options_set, options_delete, users_set_meta, cron_schedule_single, cron_unschedule, plugins_activate, and plugins_deactivate. They are off by default. They only run after an administrator ticks **Advanced (dangerous) tools** on the Open MCP dashboard, and only for a WordPress account with the `manage_options` capability. Read-Only clients, Approval-mode clients, and OAuth tokens with only the `mcp:read` scope cannot use them even then.
+
+db_query_select runs one SQL query against your site's database and returns at most 500 rows. It is meant for reading plugin data that has no other tool:
+
+* The query must start with SELECT and be a single statement. Semicolons, SQL comments, `@` variables, and keywords that write, read files, lock, or stall (such as INSERT, UPDATE, DELETE, DROP, INTO OUTFILE, LOAD_FILE, SLEEP) are refused.
+* Tables that hold credentials or secrets are refused: users, usermeta, options, sitemeta, and signups (on every site of a network), Open MCP's own tables, and any table whose name contains api_keys, sessions, tokens, password, secret, credential, or license. Open MCP's tokens and WordPress password hashes live in these tables. The database's system schemas (information_schema, mysql, performance_schema, sys) are refused too.
+* On MySQL and MariaDB the query runs inside a READ ONLY transaction that is rolled back afterwards, so the database server itself refuses any write, even one made by a stored function. If the server cannot start a read-only transaction, the query is not run.
+* Every call, including refused ones, is recorded in the audit log while audit logging is on (the default).
+
 **What undo covers**
 
 Undo and the approval queue cover post and page title, content, excerpt, and status. Elementor, Slider Revolution, media, menus, settings, users, and plugin changes are applied directly and are not in the undo history. Take a workspace snapshot first if you want to roll those back (snapshots include Elementor layouts and custom CSS).
@@ -101,6 +112,7 @@ WordPress.org Plugin Directory readiness.
 
 * Readme: new External services section describing the model Test button (the only outbound request) and linking each preset provider's terms and privacy policy, and a Privacy section listing what the plugin stores.
 * The widgets_list_sidebars tool no longer calls wp_get_sidebars_widgets(), which core marks as private; it reads the sidebars_widgets option instead. Output is unchanged.
+* db_query_select now runs inside a READ ONLY transaction on MySQL and MariaDB and is rolled back afterwards, so the database refuses writes made through stored functions, which the keyword checks could not see. The readme describes the advanced tools and their limits.
 * Removed the hidden languages/.gitkeep file and the Domain Path header. Translations come from translate.wordpress.org.
 * Plugin Check (2.2.0) reports no errors.
 
@@ -178,7 +190,7 @@ Improvements
 == Upgrade Notice ==
 
 = 2.5.6 =
-Readme and packaging updates for the WordPress.org Plugin Directory. No functional changes.
+Readme and packaging updates for the WordPress.org Plugin Directory, and a stricter read-only guard for the advanced SQL SELECT tool.
 
 = 2.5.5 =
 Adds per-client usage limits with a usage bar, and a wp-admin Dashboard widget. No action needed; existing clients stay unlimited.
