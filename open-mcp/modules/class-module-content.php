@@ -1,0 +1,653 @@
+<?php
+/**
+ * Labs Module: Content & Custom Post Types (20 tools)
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class Open_MCP_Module_Content {
+
+	/** @var Open_MCP_Core */
+	private $core;
+
+	public function __construct( Open_MCP_Core $core ) {
+		$this->core = $core;
+	}
+
+	public function register() {
+		$this->core->register_module(
+			'content',
+			array(
+				'name'        => 'Content & CPTs',
+				'description' => 'Full CRUD, search, revisions, post meta, scheduling, and bulk actions for posts, pages, and custom post types.',
+				'category'    => 'Core',
+				'instance'    => $this,
+			)
+		);
+
+		$tools = array(
+			array(
+				'name'        => 'wp_list_posts',
+				'description' => 'List posts, pages, or custom post types with filtering and pagination.',
+				'read_only'   => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'post_type'      => array( 'type' => 'string', 'default' => 'post' ),
+						'post_status'    => array( 'type' => 'string', 'default' => 'any' ),
+						'posts_per_page' => array( 'type' => 'integer', 'default' => 20 ),
+						'paged'          => array( 'type' => 'integer', 'default' => 1 ),
+						'search'         => array( 'type' => 'string' ),
+						'orderby'        => array( 'type' => 'string', 'default' => 'date' ),
+						'order'          => array( 'type' => 'string', 'default' => 'DESC' ),
+					),
+				),
+				'callback'    => array( $this, 'list_posts' ),
+			),
+			array(
+				'name'        => 'wp_get_post',
+				'description' => 'Get full details, content, excerpt, and metadata for a post or page by ID or slug.',
+				'read_only'   => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'post_id'   => array( 'type' => 'integer' ),
+						'slug'      => array( 'type' => 'string' ),
+						'post_type' => array( 'type' => 'string', 'default' => 'post' ),
+					),
+				),
+				'callback'    => array( $this, 'get_post' ),
+			),
+			array(
+				'name'        => 'wp_create_post',
+				'description' => 'Create a new post, page, or custom post type.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'title' ),
+					'properties' => array(
+						'title'       => array( 'type' => 'string' ),
+						'content'     => array( 'type' => 'string', 'default' => '' ),
+						'excerpt'     => array( 'type' => 'string', 'default' => '' ),
+						'post_type'   => array( 'type' => 'string', 'default' => 'post' ),
+						'post_status' => array( 'type' => 'string', 'default' => 'draft' ),
+						'slug'        => array( 'type' => 'string' ),
+						'parent_id'   => array( 'type' => 'integer' ),
+						'meta'        => array( 'type' => 'object' ),
+					),
+				),
+				'callback'    => array( $this, 'create_post' ),
+			),
+			array(
+				'name'        => 'wp_update_post',
+				'description' => 'Update a post or page. Respects Require Approval mode when enabled.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id' ),
+					'properties' => array(
+						'post_id'     => array( 'type' => 'integer' ),
+						'title'       => array( 'type' => 'string' ),
+						'content'     => array( 'type' => 'string' ),
+						'excerpt'     => array( 'type' => 'string' ),
+						'post_status' => array( 'type' => 'string' ),
+						'slug'        => array( 'type' => 'string' ),
+						'summary'     => array( 'type' => 'string' ),
+					),
+				),
+				'callback'    => array( $this, 'update_post' ),
+			),
+			array(
+				'name'        => 'wp_delete_post',
+				'description' => 'Permanently delete a post by ID.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id' ),
+					'properties' => array(
+						'post_id' => array( 'type' => 'integer' ),
+					),
+				),
+				'callback'    => array( $this, 'delete_post' ),
+			),
+			array(
+				'name'        => 'wp_trash_post',
+				'description' => 'Move a post or page to Trash.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id' ),
+					'properties' => array( 'post_id' => array( 'type' => 'integer' ) ),
+				),
+				'callback'    => array( $this, 'trash_post' ),
+			),
+			array(
+				'name'        => 'wp_restore_post',
+				'description' => 'Restore a trashed post or page.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id' ),
+					'properties' => array( 'post_id' => array( 'type' => 'integer' ) ),
+				),
+				'callback'    => array( $this, 'restore_post' ),
+			),
+			array(
+				'name'        => 'wp_duplicate_post',
+				'description' => 'Clone an existing post or page (including meta and taxonomies) as a new draft.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id' ),
+					'properties' => array(
+						'post_id'   => array( 'type' => 'integer' ),
+						'new_title' => array( 'type' => 'string' ),
+					),
+				),
+				'callback'    => array( $this, 'duplicate_post' ),
+			),
+			array(
+				'name'        => 'wp_search_content',
+				'description' => 'Full-text search across all public post types.',
+				'read_only'   => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'query' ),
+					'properties' => array(
+						'query' => array( 'type' => 'string' ),
+						'limit' => array( 'type' => 'integer', 'default' => 20 ),
+					),
+				),
+				'callback'    => array( $this, 'search_content' ),
+			),
+			array(
+				'name'        => 'wp_list_post_types',
+				'description' => 'List all registered WordPress post types and their capabilities.',
+				'read_only'   => true,
+				'inputSchema' => array( 'type' => 'object', 'properties' => new stdClass() ),
+				'callback'    => array( $this, 'list_post_types' ),
+			),
+			array(
+				'name'        => 'wp_get_post_meta',
+				'description' => 'Get all or a specific post meta key for a post.',
+				'read_only'   => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id' ),
+					'properties' => array(
+						'post_id' => array( 'type' => 'integer' ),
+						'key'     => array( 'type' => 'string' ),
+					),
+				),
+				'callback'    => array( $this, 'get_post_meta' ),
+			),
+			array(
+				'name'        => 'wp_set_post_meta',
+				'description' => 'Create or update a post meta key/value.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id', 'key', 'value' ),
+					'properties' => array(
+						'post_id' => array( 'type' => 'integer' ),
+						'key'     => array( 'type' => 'string' ),
+						'value'   => array( 'type' => 'string' ),
+					),
+				),
+				'callback'    => array( $this, 'set_post_meta' ),
+			),
+			array(
+				'name'        => 'wp_delete_post_meta',
+				'description' => 'Delete a post meta key from a post.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id', 'key' ),
+					'properties' => array(
+						'post_id' => array( 'type' => 'integer' ),
+						'key'     => array( 'type' => 'string' ),
+					),
+				),
+				'callback'    => array( $this, 'delete_post_meta' ),
+			),
+			array(
+				'name'        => 'wp_list_revisions',
+				'description' => 'List saved WordPress revisions for a post.',
+				'read_only'   => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id' ),
+					'properties' => array( 'post_id' => array( 'type' => 'integer' ) ),
+				),
+				'callback'    => array( $this, 'list_revisions' ),
+			),
+			array(
+				'name'        => 'wp_get_revision',
+				'description' => 'Get the content and metadata of a specific revision ID.',
+				'read_only'   => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'revision_id' ),
+					'properties' => array( 'revision_id' => array( 'type' => 'integer' ) ),
+				),
+				'callback'    => array( $this, 'get_revision' ),
+			),
+			array(
+				'name'        => 'wp_restore_revision',
+				'description' => 'Restore a post to a specific WordPress revision ID.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'revision_id' ),
+					'properties' => array( 'revision_id' => array( 'type' => 'integer' ) ),
+				),
+				'callback'    => array( $this, 'restore_revision' ),
+			),
+			array(
+				'name'        => 'wp_bulk_update_status',
+				'description' => 'Update the post_status for multiple post IDs at once.',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_ids', 'post_status' ),
+					'properties' => array(
+						'post_ids'    => array( 'type' => 'array', 'items' => array( 'type' => 'integer' ) ),
+						'post_status' => array( 'type' => 'string' ),
+					),
+				),
+				'callback'    => array( $this, 'bulk_update_status' ),
+			),
+			array(
+				'name'        => 'wp_count_posts',
+				'description' => 'Get counts by status for a given post type.',
+				'read_only'   => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => array( 'post_type' => array( 'type' => 'string', 'default' => 'post' ) ),
+				),
+				'callback'    => array( $this, 'count_posts' ),
+			),
+			array(
+				'name'        => 'wp_get_permalink',
+				'description' => 'Get the public permalink and edit URL for a post ID.',
+				'read_only'   => true,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id' ),
+					'properties' => array( 'post_id' => array( 'type' => 'integer' ) ),
+				),
+				'callback'    => array( $this, 'get_permalink' ),
+			),
+			array(
+				'name'        => 'wp_schedule_post',
+				'description' => 'Schedule a post for future publication (YYYY-MM-DD HH:MM:SS).',
+				'read_only'   => false,
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'post_id', 'publish_date' ),
+					'properties' => array(
+						'post_id'      => array( 'type' => 'integer' ),
+						'publish_date' => array( 'type' => 'string' ),
+					),
+				),
+				'callback'    => array( $this, 'schedule_post' ),
+			),
+		);
+
+		foreach ( $tools as $tool ) {
+			$tool['module'] = 'content';
+			$this->core->register_tool( $tool );
+		}
+	}
+
+	public function list_posts( $args ) {
+		$query = new WP_Query(
+			array(
+				'post_type'      => ! empty( $args['post_type'] ) ? sanitize_key( $args['post_type'] ) : 'post',
+				'post_status'    => ! empty( $args['post_status'] ) ? sanitize_key( $args['post_status'] ) : 'any',
+				'posts_per_page' => min( 100, max( 1, isset( $args['posts_per_page'] ) ? absint( $args['posts_per_page'] ) : 20 ) ),
+				'paged'          => max( 1, isset( $args['paged'] ) ? absint( $args['paged'] ) : 1 ),
+				's'              => isset( $args['search'] ) ? sanitize_text_field( $args['search'] ) : '',
+				'orderby'        => ! empty( $args['orderby'] ) ? sanitize_key( $args['orderby'] ) : 'date',
+				'order'          => ( ! empty( $args['order'] ) && strtoupper( $args['order'] ) === 'ASC' ) ? 'ASC' : 'DESC',
+			)
+		);
+
+		$items = array();
+		foreach ( $query->posts as $p ) {
+			$items[] = array(
+				'id'       => $p->ID,
+				'title'    => $p->post_title,
+				'slug'     => $p->post_name,
+				'type'     => $p->post_type,
+				'status'   => $p->post_status,
+				'date'     => $p->post_date,
+				'modified' => $p->post_modified,
+				'url'      => get_permalink( $p->ID ),
+			);
+		}
+		return array(
+			'total' => (int) $query->found_posts,
+			'pages' => (int) $query->max_num_pages,
+			'posts' => $items,
+		);
+	}
+
+	public function get_post( $args ) {
+		$post = null;
+		if ( ! empty( $args['post_id'] ) ) {
+			$post = get_post( absint( $args['post_id'] ) );
+		} elseif ( ! empty( $args['slug'] ) ) {
+			$type  = ! empty( $args['post_type'] ) ? sanitize_key( $args['post_type'] ) : 'post';
+			$found = get_posts(
+				array(
+					'name'           => sanitize_title( $args['slug'] ),
+					'post_type'      => $type,
+					'post_status'    => 'any',
+					'posts_per_page' => 1,
+				)
+			);
+			$post  = ! empty( $found[0] ) ? $found[0] : null;
+		}
+		if ( ! $post ) {
+			return new WP_Error( 'not_found', 'Post not found.' );
+		}
+		return array(
+			'id'             => $post->ID,
+			'title'          => $post->post_title,
+			'slug'           => $post->post_name,
+			'type'           => $post->post_type,
+			'status'         => $post->post_status,
+			'content'        => $post->post_content,
+			'excerpt'        => $post->post_excerpt,
+			'author'         => (int) $post->post_author,
+			'parent_id'      => (int) $post->post_parent,
+			'featured_image' => (int) get_post_thumbnail_id( $post->ID ),
+			'date'           => $post->post_date,
+			'modified'       => $post->post_modified,
+			'url'            => get_permalink( $post->ID ),
+		);
+	}
+
+	public function create_post( $args ) {
+		$data = array(
+			'post_title'   => sanitize_text_field( (string) $args['title'] ),
+			'post_content' => isset( $args['content'] ) ? wp_kses_post( (string) $args['content'] ) : '',
+			'post_excerpt' => isset( $args['excerpt'] ) ? sanitize_textarea_field( (string) $args['excerpt'] ) : '',
+			'post_type'    => ! empty( $args['post_type'] ) ? sanitize_key( $args['post_type'] ) : 'post',
+			'post_status'  => ! empty( $args['post_status'] ) ? sanitize_key( $args['post_status'] ) : 'draft',
+		);
+		if ( ! empty( $args['slug'] ) ) {
+			$data['post_name'] = sanitize_title( $args['slug'] );
+		}
+		if ( ! empty( $args['parent_id'] ) ) {
+			$data['post_parent'] = absint( $args['parent_id'] );
+		}
+
+		$id = wp_insert_post( $data, true );
+		if ( is_wp_error( $id ) ) {
+			return $id;
+		}
+		if ( ! empty( $args['meta'] ) && is_array( $args['meta'] ) ) {
+			foreach ( $args['meta'] as $k => $v ) {
+				update_post_meta( $id, sanitize_key( $k ), $v );
+			}
+		}
+		return array(
+			'id'  => $id,
+			'url' => get_permalink( $id ),
+		);
+	}
+
+	public function update_post( $args ) {
+		$post_id = absint( $args['post_id'] );
+		$post    = get_post( $post_id );
+		if ( ! $post ) {
+			return new WP_Error( 'not_found', 'Post not found.' );
+		}
+
+		$settings = $this->core->get_settings();
+		if ( ! empty( $settings['require_approval'] ) ) {
+			return $this->core->execute_tool(
+				'editor_propose_edit',
+				array(
+					'post_id'     => $post_id,
+					'title'       => isset( $args['title'] ) ? (string) $args['title'] : $post->post_title,
+					'content'     => isset( $args['content'] ) ? (string) $args['content'] : $post->post_content,
+					'excerpt'     => isset( $args['excerpt'] ) ? (string) $args['excerpt'] : $post->post_excerpt,
+					'post_status' => isset( $args['post_status'] ) ? (string) $args['post_status'] : $post->post_status,
+					'summary'     => isset( $args['summary'] ) ? (string) $args['summary'] : 'Proposed update via wp_update_post',
+				)
+			);
+		}
+
+		// Record automatic undo snapshot before updating.
+		Open_MCP_Module_Editor::record_applied_edit( $post, $args, isset( $args['summary'] ) ? (string) $args['summary'] : 'Direct update via wp_update_post' );
+
+		$update = array( 'ID' => $post_id );
+		if ( isset( $args['title'] ) ) {
+			$update['post_title'] = sanitize_text_field( (string) $args['title'] );
+		}
+		if ( isset( $args['content'] ) ) {
+			$update['post_content'] = (string) $args['content'];
+		}
+		if ( isset( $args['excerpt'] ) ) {
+			$update['post_excerpt'] = sanitize_textarea_field( (string) $args['excerpt'] );
+		}
+		if ( isset( $args['post_status'] ) ) {
+			$update['post_status'] = sanitize_key( (string) $args['post_status'] );
+		}
+		if ( isset( $args['slug'] ) ) {
+			$update['post_name'] = sanitize_title( (string) $args['slug'] );
+		}
+
+		$res = wp_update_post( $update, true );
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		return array(
+			'id'      => $post_id,
+			'updated' => true,
+			'url'     => get_permalink( $post_id ),
+		);
+	}
+
+	public function delete_post( $args ) {
+		$res = wp_delete_post( absint( $args['post_id'] ), true );
+		if ( ! $res ) {
+			return new WP_Error( 'delete_failed', 'Failed to delete post.' );
+		}
+		return array( 'deleted' => true, 'post_id' => absint( $args['post_id'] ) );
+	}
+
+	public function trash_post( $args ) {
+		$res = wp_trash_post( absint( $args['post_id'] ) );
+		if ( ! $res ) {
+			return new WP_Error( 'trash_failed', 'Failed to trash post.' );
+		}
+		return array( 'trashed' => true, 'post_id' => absint( $args['post_id'] ) );
+	}
+
+	public function restore_post( $args ) {
+		$res = wp_untrash_post( absint( $args['post_id'] ) );
+		if ( ! $res ) {
+			return new WP_Error( 'restore_failed', 'Failed to restore post.' );
+		}
+		return array( 'restored' => true, 'post_id' => absint( $args['post_id'] ) );
+	}
+
+	public function duplicate_post( $args ) {
+		$orig = get_post( absint( $args['post_id'] ) );
+		if ( ! $orig ) {
+			return new WP_Error( 'not_found', 'Source post not found.' );
+		}
+		$new_id = wp_insert_post(
+			array(
+				'post_title'   => ! empty( $args['new_title'] ) ? sanitize_text_field( $args['new_title'] ) : $orig->post_title . ' (Copy)',
+				'post_content' => $orig->post_content,
+				'post_excerpt' => $orig->post_excerpt,
+				'post_type'    => $orig->post_type,
+				'post_status'  => 'draft',
+				'post_parent'  => $orig->post_parent,
+			),
+			true
+		);
+		if ( is_wp_error( $new_id ) ) {
+			return $new_id;
+		}
+		$meta = get_post_meta( $orig->ID );
+		foreach ( $meta as $k => $vals ) {
+			if ( '_edit_lock' === $k || '_edit_last' === $k ) {
+				continue;
+			}
+			foreach ( $vals as $v ) {
+				add_post_meta( $new_id, $k, maybe_unserialize( $v ) );
+			}
+		}
+		return array( 'source_id' => $orig->ID, 'new_id' => $new_id, 'url' => get_permalink( $new_id ) );
+	}
+
+	public function search_content( $args ) {
+		$query = new WP_Query(
+			array(
+				's'              => sanitize_text_field( (string) $args['query'] ),
+				'post_type'      => get_post_types( array( 'public' => true ) ),
+				'post_status'    => array( 'publish', 'draft', 'pending' ),
+				'posts_per_page' => min( 50, max( 1, isset( $args['limit'] ) ? absint( $args['limit'] ) : 20 ) ),
+			)
+		);
+		return array_map(
+			function ( $p ) {
+				return array(
+					'id'      => $p->ID,
+					'title'   => $p->post_title,
+					'type'    => $p->post_type,
+					'status'  => $p->post_status,
+					'excerpt' => wp_trim_words( wp_strip_all_tags( $p->post_content ), 30 ),
+					'url'     => get_permalink( $p->ID ),
+				);
+			},
+			$query->posts
+		);
+	}
+
+	public function list_post_types() {
+		$types = get_post_types( array(), 'objects' );
+		$out   = array();
+		foreach ( $types as $slug => $obj ) {
+			$out[] = array(
+				'slug'         => $slug,
+				'label'        => $obj->label,
+				'public'       => (bool) $obj->public,
+				'hierarchical' => (bool) $obj->hierarchical,
+				'rest_base'    => $obj->rest_base,
+			);
+		}
+		return $out;
+	}
+
+	public function get_post_meta( $args ) {
+		$post_id = absint( $args['post_id'] );
+		if ( ! empty( $args['key'] ) ) {
+			return array(
+				'post_id' => $post_id,
+				'key'     => (string) $args['key'],
+				'value'   => get_post_meta( $post_id, (string) $args['key'], true ),
+			);
+		}
+		return get_post_meta( $post_id );
+	}
+
+	public function set_post_meta( $args ) {
+		update_post_meta( absint( $args['post_id'] ), sanitize_text_field( (string) $args['key'] ), $args['value'] );
+		return array( 'updated' => true, 'post_id' => absint( $args['post_id'] ), 'key' => (string) $args['key'] );
+	}
+
+	public function delete_post_meta( $args ) {
+		$ok = delete_post_meta( absint( $args['post_id'] ), sanitize_text_field( (string) $args['key'] ) );
+		return array( 'deleted' => (bool) $ok );
+	}
+
+	public function list_revisions( $args ) {
+		$revs = wp_get_post_revisions( absint( $args['post_id'] ) );
+		$out  = array();
+		foreach ( $revs as $rev ) {
+			$out[] = array(
+				'id'       => $rev->ID,
+				'title'    => $rev->post_title,
+				'author'   => (int) $rev->post_author,
+				'modified' => $rev->post_modified,
+			);
+		}
+		return $out;
+	}
+
+	public function get_revision( $args ) {
+		$rev = wp_get_post_revision( absint( $args['revision_id'] ) );
+		if ( ! $rev ) {
+			return new WP_Error( 'not_found', 'Revision not found.' );
+		}
+		return array(
+			'id'        => $rev->ID,
+			'parent_id' => (int) $rev->post_parent,
+			'title'     => $rev->post_title,
+			'content'   => $rev->post_content,
+			'modified'  => $rev->post_modified,
+		);
+	}
+
+	public function restore_revision( $args ) {
+		$res = wp_restore_post_revision( absint( $args['revision_id'] ) );
+		if ( ! $res ) {
+			return new WP_Error( 'restore_failed', 'Failed to restore revision.' );
+		}
+		return array( 'restored_post_id' => (int) $res );
+	}
+
+	public function bulk_update_status( $args ) {
+		$ids     = isset( $args['post_ids'] ) && is_array( $args['post_ids'] ) ? array_map( 'absint', $args['post_ids'] ) : array();
+		$status  = sanitize_key( (string) $args['post_status'] );
+		$updated = array();
+		foreach ( $ids as $id ) {
+			$res = wp_update_post( array( 'ID' => $id, 'post_status' => $status ), true );
+			if ( ! is_wp_error( $res ) ) {
+				$updated[] = $id;
+			}
+		}
+		return array( 'updated_ids' => $updated, 'status' => $status );
+	}
+
+	public function count_posts( $args ) {
+		$type = ! empty( $args['post_type'] ) ? sanitize_key( $args['post_type'] ) : 'post';
+		return (array) wp_count_posts( $type );
+	}
+
+	public function get_permalink( $args ) {
+		$id = absint( $args['post_id'] );
+		return array(
+			'post_id'   => $id,
+			'permalink' => get_permalink( $id ),
+			'edit_url'  => get_edit_post_link( $id, 'raw' ),
+		);
+	}
+
+	public function schedule_post( $args ) {
+		$post_id = absint( $args['post_id'] );
+		$date    = sanitize_text_field( (string) $args['publish_date'] );
+		$res     = wp_update_post(
+			array(
+				'ID'            => $post_id,
+				'post_status'   => 'future',
+				'post_date'     => $date,
+				'post_date_gmt' => get_gmt_from_date( $date ),
+			),
+			true
+		);
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		return array( 'scheduled' => true, 'post_id' => $post_id, 'publish_date' => $date );
+	}
+}

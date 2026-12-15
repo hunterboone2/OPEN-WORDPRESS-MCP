@@ -1,0 +1,345 @@
+<?php
+/**
+ * Open MCP Protocol Server
+ *
+ * Implements JSON-RPC 2.0 over Streamable HTTP at /wp-json/open-mcp/v1/rpc.
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class Open_MCP_Server {
+
+	/** @var Open_MCP_Core */
+	private $core;
+
+	/**
+	 * Constructor.
+	 *
+	 * @param Open_MCP_Core $core Core engine.
+	 */
+	public function __construct( Open_MCP_Core $core ) {
+		$this->core = $core;
+		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
+		add_filter( 'rest_pre_serve_request', array( $this, 'maybe_add_cors_headers' ), 10, 4 );
+	}
+
+	/**
+	 * Register MCP RPC route.
+	 */
+	public function register_routes() {
+		register_rest_route(
+			OPEN_MCP_NAMESPACE,
+			'/rpc',
+			array(
+				array(
+					'methods'             => 'POST',
+					'callback'            => array( $this, 'handle_rpc' ),
+					'permission_callback' => array( $this->core, 'authenticate_request' ),
+				),
+				array(
+					'methods'             => 'GET',
+					'callback'            => array( $this, 'handle_discovery' ),
+					'permission_callback' => '__return_true',
+				),
+				array(
+					'methods'             => 'OPTIONS',
+					'callback'            => array( $this, 'handle_options' ),
+					'permission_callback' => '__return_true',
+				),
+			)
+		);
+	}
+
+	/**
+	 * Add CORS headers for MCP requests so web clients (Gemini, browser testers) connect cleanly.
+	 *
+	 * @param bool             $served  Whether request has been served.
+	 * @param WP_HTTP_Response $result  Response object.
+	 * @param WP_REST_Request  $request Request object.
+	 * @param WP_REST_Server   $server  Server object.
+	 * @return bool
+	 */
+	public function maybe_add_cors_headers( $served, $result, $request, $server ) {
+		$route = $request->get_route();
+		if ( strpos( $route, '/' . OPEN_MCP_NAMESPACE . '/' ) === 0 ) {
+			$settings = $this->core->get_settings();
+			$origins  = ! empty( $settings['cors_origins'] ) ? $settings['cors_origins'] : '*';
+			header( 'Access-Control-Allow-Origin: ' . $origins );
+			header( 'Access-Control-Allow-Methods: GET, POST, OPTIONS' );
+			header( 'Access-Control-Allow-Headers: Authorization, Content-Type, X-Open-MCP-Token, X-WP-Nonce, Mcp-Session-Id' );
+			header( 'Access-Control-Expose-Headers: Mcp-Session-Id' );
+		}
+		return $served;
+	}
+
+	/**
+	 * OPTIONS preflight handler.
+	 *
+	 * @return WP_REST_Response
+	 */
+	public function handle_options() {
+		return new WP_REST_Response( null, 204 );
+	}
+
+	/**
+	 * GET discovery endpoint for health checks.
+	 *
+	 * @return WP_REST_Response
+	 */
+	public function handle_discovery() {
+		return new WP_REST_Response(
+			array(
+				'name'            => 'Open MCP',
+				'version'         => OPEN_MCP_VERSION,
+				'protocol'        => 'MCP JSON-RPC 2.0 (Streamable HTTP)',
+				'endpoint'        => rest_url( OPEN_MCP_NAMESPACE . '/rpc' ),
+				'status'          => 'ready',
+				'active_tools'    => count( $this->core->get_tools( false ) ),
+				'active_modules'  => count(
+					array_filter(
+						$this->core->get_modules(),
+						function ( $m ) {
+							return ! empty( $m['enabled'] );
+						}
+					)
+				),
+			),
+			200
+		);
+	}
+
+	/**
+	 * Main JSON-RPC 2.0 dispatcher.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return WP_REST_Response
+	 */
+	public function handle_rpc( WP_REST_Request $request ) {
+		$raw  = $request->get_body();
+		$body = json_decode( $raw, true );
+
+		if ( ! is_array( $body ) ) {
+			return $this->rpc_error( null, -32700, 'Parse error: Invalid JSON payload.' );
+		}
+
+		// Handle JSON-RPC batch requests.
+		if ( array_keys( $body ) === range( 0, count( $body ) - 1 ) ) {
+			$responses = array();
+			foreach ( $body as $single ) {
+				$res = $this->dispatch_single( $single );
+				if ( null !== $res ) {
+					$responses[] = $res;
+				}
+			}
+			return new WP_REST_Response( $responses, 200 );
+		}
+
+		$res = $this->dispatch_single( $body );
+		if ( null === $res ) {
+			return new WP_REST_Response( null, 202 );
+		}
+
+		return new WP_REST_Response( $res, 200 );
+	}
+
+	/**
+	 * Dispatch a single JSON-RPC 2.0 request object.
+	 *
+	 * @param array $payload Request object.
+	 * @return array|null
+	 */
+	public function dispatch_single( $payload ) {
+		$id     = array_key_exists( 'id', $payload ) ? $payload['id'] : null;
+		$method = isset( $payload['method'] ) ? (string) $payload['method'] : '';
+		$params = isset( $payload['params'] ) && is_array( $payload['params'] ) ? $payload['params'] : array();
+
+		if ( '' === $method ) {
+			return $this->format_error( $id, -32600, 'Invalid Request: missing method.' );
+		}
+
+		// Notifications have no id and expect no JSON-RPC body.
+		if ( strpos( $method, 'notifications/' ) === 0 && null === $id ) {
+			return null;
+		}
+
+		switch ( $method ) {
+			case 'initialize':
+				if ( ! empty( $params['clientInfo']['name'] ) ) {
+					$this->core->note_initialized_client(
+						(string) $params['clientInfo']['name'],
+						isset( $params['clientInfo']['version'] ) ? (string) $params['clientInfo']['version'] : ''
+					);
+				}
+				$client_version = isset( $params['protocolVersion'] ) ? (string) $params['protocolVersion'] : '2025-03-26';
+				$supported      = array( '2024-11-05', '2025-03-26' );
+				$protocol       = in_array( $client_version, $supported, true ) ? $client_version : '2025-03-26';
+
+				return $this->format_result(
+					$id,
+					array(
+						'protocolVersion' => $protocol,
+						'capabilities'    => array(
+							'tools'     => array( 'listChanged' => true ),
+							'resources' => array( 'subscribe' => false, 'listChanged' => false ),
+							'prompts'   => array( 'listChanged' => false ),
+						),
+						'serverInfo'      => array(
+							'name'    => 'Open MCP for WordPress',
+							'version' => OPEN_MCP_VERSION,
+						),
+					)
+				);
+
+			case 'ping':
+				return $this->format_result( $id, new stdClass() );
+
+			case 'tools/list':
+				$tools = array();
+				foreach ( $this->core->get_tools( false ) as $tool ) {
+					$schema = $tool['inputSchema'];
+					if ( isset( $schema['properties'] ) && is_array( $schema['properties'] ) && empty( $schema['properties'] ) ) {
+						$schema['properties'] = new stdClass();
+					}
+					$tools[] = array(
+						'name'        => $tool['name'],
+						'description' => $tool['description'],
+						'inputSchema' => $schema,
+						'annotations' => array(
+							'readOnlyHint' => ! empty( $tool['read_only'] ),
+						),
+					);
+				}
+				return $this->format_result( $id, array( 'tools' => $tools ) );
+
+			case 'tools/call':
+				$tool_name = isset( $params['name'] ) ? sanitize_key( (string) $params['name'] ) : '';
+				$tool_args = isset( $params['arguments'] ) && is_array( $params['arguments'] ) ? $params['arguments'] : array();
+
+				if ( '' === $tool_name ) {
+					return $this->format_error( $id, -32602, 'Invalid params: missing tool name.' );
+				}
+
+				$output = $this->core->execute_tool( $tool_name, $tool_args );
+
+				if ( is_wp_error( $output ) ) {
+					return $this->format_result(
+						$id,
+						array(
+							'isError' => true,
+							'content' => array(
+								array(
+									'type' => 'text',
+									'text' => $output->get_error_message(),
+								),
+							),
+						)
+					);
+				}
+
+				$text = is_string( $output ) ? $output : wp_json_encode( $output, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
+				return $this->format_result(
+					$id,
+					array(
+						'isError' => false,
+						'content' => array(
+							array(
+								'type' => 'text',
+								'text' => $text,
+							),
+						),
+					)
+				);
+
+			case 'resources/list':
+				$list = array();
+				foreach ( $this->core->get_resources() as $res ) {
+					$list[] = array(
+						'uri'         => $res['uri'],
+						'name'        => $res['name'],
+						'description' => $res['description'],
+						'mimeType'    => $res['mimeType'],
+					);
+				}
+				return $this->format_result( $id, array( 'resources' => $list ) );
+
+			case 'resources/read':
+				$uri = isset( $params['uri'] ) ? (string) $params['uri'] : '';
+				$res = $this->core->read_resource( $uri );
+				if ( is_wp_error( $res ) ) {
+					return $this->format_error( $id, -32602, $res->get_error_message() );
+				}
+				return $this->format_result( $id, array( 'contents' => array( $res ) ) );
+
+			case 'prompts/list':
+				$list = array();
+				foreach ( $this->core->get_prompts() as $prompt ) {
+					$list[] = array(
+						'name'        => $prompt['name'],
+						'description' => $prompt['description'],
+						'arguments'   => $prompt['arguments'],
+					);
+				}
+				return $this->format_result( $id, array( 'prompts' => $list ) );
+
+			case 'prompts/get':
+				$pname = isset( $params['name'] ) ? (string) $params['name'] : '';
+				$pargs = isset( $params['arguments'] ) && is_array( $params['arguments'] ) ? $params['arguments'] : array();
+				$res   = $this->core->get_prompt( $pname, $pargs );
+				if ( is_wp_error( $res ) ) {
+					return $this->format_error( $id, -32602, $res->get_error_message() );
+				}
+				return $this->format_result( $id, $res );
+
+			default:
+				return $this->format_error( $id, -32601, sprintf( 'Method not found: %s', $method ) );
+		}
+	}
+
+	/**
+	 * Build JSON-RPC success array.
+	 *
+	 * @param mixed $id     Request ID.
+	 * @param mixed $result Result data.
+	 * @return array
+	 */
+	private function format_result( $id, $result ) {
+		return array(
+			'jsonrpc' => '2.0',
+			'id'      => $id,
+			'result'  => $result,
+		);
+	}
+
+	/**
+	 * Build JSON-RPC error array.
+	 *
+	 * @param mixed  $id      Request ID.
+	 * @param int    $code    Error code.
+	 * @param string $message Error message.
+	 * @return array
+	 */
+	private function format_error( $id, $code, $message ) {
+		return array(
+			'jsonrpc' => '2.0',
+			'id'      => $id,
+			'error'   => array(
+				'code'    => $code,
+				'message' => $message,
+			),
+		);
+	}
+
+	/**
+	 * Return a WP_REST_Response wrapping a JSON-RPC error.
+	 *
+	 * @param mixed  $id      Request ID.
+	 * @param int    $code    Error code.
+	 * @param string $message Error message.
+	 * @return WP_REST_Response
+	 */
+	private function rpc_error( $id, $code, $message ) {
+		return new WP_REST_Response( $this->format_error( $id, $code, $message ), 200 );
+	}
+}
